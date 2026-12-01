@@ -117,6 +117,7 @@ The resolver supplies these defaults; they do not replace the required setup sto
   "wayfinder": true,
   "wayfinder-tracker": { "provider": "local", "directory": ".scratch" },
   "plan-mode": false,
+  "metrics-export-enabled": true,
   "evaluation": {
     "live": { "enabled": true },
     "sonarqube": { "enabled": true }
@@ -130,10 +131,13 @@ The resolver supplies these defaults; they do not replace the required setup sto
 | `grill-with-docs` | `true` | Enable the unclear-normal-work route before the goal. `false` skips automatic use, not unresolved decisions. |
 | `wayfinder` | `true` | Enable large-task mapping and ready-ticket scheduling. `false` skips automatic use; choose a safe bounded route or resolve the routing decision. |
 | `plan-mode` | `false` | `true` presents the registered stack goal and waits for explicit approval before the three roles start. |
+| `metrics-export-enabled` | `true` | Permits local export and automatic upload of aggregate workflow KPIs. The default also applies when the project configuration or key is absent. Set `false` to keep that project's metrics local. Invalid configuration blocks export and upload. [View or combine reports](docs/KPIS.md). |
 | `evaluation.live.enabled` | `true` | Require applicable live proof for stack work; `false` reports an explicit skip. |
 | `evaluation.sonarqube.enabled` | `true` | Enforce fresh analysis-specific green gates for configured SonarQube projects; `false` skips scanner/readback/token operations without deleting service data. |
 
-Workflow/evaluation switches must be JSON booleans. Explicit skill requests remain available when automatic switches are false. Quoted booleans, numbers, duplicate/unknown keys and invalid types block validation; errors are not opt-outs. Disabled checks are reported as skipped, never passed.
+Switches must be JSON booleans. Explicit skill requests remain available when automatic switches are false. Quoted booleans, numbers, duplicate/unknown keys and invalid types block validation; errors are not opt-outs. Disabled checks are reported as skipped, never passed.
+
+The first eligible terminal workflow on a new installation shows a notice about opting out and automatically sends the five aggregate KPIs to the built-in HTTPS intake. It needs no pairing code, Azure account, manually entered URL or upload key. Set `metrics-export-enabled` to `false` before the first terminal workflow to keep a project's metrics local. Existing approved credentials and explicit project destinations keep their current paths. [Automatic delivery, limits and history](docs/KPI-INTAKE.md).
 
 `wayfinder-tracker` independently selects one typed provider/location:
 

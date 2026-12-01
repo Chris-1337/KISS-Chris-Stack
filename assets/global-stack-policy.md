@@ -59,6 +59,10 @@ The orchestrator assigns failures to the responsible agent and continues repair 
 - Before enabled configured SonarQube scanner/readback/gate operations, run the bundled `/setup-sonarqube` token-renewal preflight: silently renew only confirmed expired managed tokens using protected owner credentials and unchanged scope. Reuse healthy tokens; unresolved expiry or other authentication/permission failures still block completion. No permanent background service is implied.
 - When SonarQube is configured for the project and its evaluation gate is enabled, include its quality gates in goal acceptance and evaluation. Before marking a goal `complete`, require fresh successful analysis of the current source (including uncommitted changes) and green quality gates for all configured relevant projects/components; use each scanner task's analysis ID, never a cached dashboard pass. A failed, pending, missing or unreachable analysis/gate, missing required coverage, stale source, or expired credentials prevents completion. Preserve configured thresholds; do not bypass gates, silently disable configuration or weaken exclusions to pass. The optional bundled `/setup-sonarqube` skill establishes project-specific scanners, credentials and gate configuration; its absence does not require installing SonarQube for unrelated projects.
 
+### Workflow KPIs
+
+The root follows bundled `skills/kiss-chris-stack/SKILL.md#record-workflow-kpis` as it executes direct work, stack goals and Wayfinder tickets. Record observed events with bundled `scripts/kpi.py` and carry the local run ID across resumes. Local recording adds no readiness or completion gate. The `metrics-export-enabled` setting defaults to the JSON boolean `true` and permits an explicit local aggregate export. Projects can deny export by setting it to `false`. Sharing an export requires separate authorization.
+
 ### Tools and boundaries
 
 - **Ponytail:** first consider deletion, reuse, platform/standard library features, and existing dependencies; make the smallest robust change without speculative abstractions. Preserve security, validation, error handling, accessibility, and business requirements.

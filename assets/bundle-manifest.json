@@ -4,7 +4,7 @@
     "skills/caveman/README.md": "e8b22f37ccb204bd00cdf98c723c0df37aeda1f5863e9ad1d634f5c839d99e5d",
     "skills/caveman/SKILL.md": "415d43518f2b1a9498c15a445d4657117b129ee5e81b19454ce348439cc6672b",
     "skills/codegraph/SKILL.md": "cbf605c4001d01b13e55f0264741855afa486fc066a8f07dfcbd2b9c752bd397",
-    "skills/kiss-chris-stack/SKILL.md": "5ffe922b450b3136440c5ce0f37593d84d2a2d86c426ed2dfd34a0ee624dd004",
+    "skills/kiss-chris-stack/SKILL.md": "03a7a07ff5bf9e3424c84da40b18b8516d8ec6e4f6409606148ec70c9408f457",
     "skills/grilling/SKILL.md": "b8039e71c06e44dd8f8490bb57322c6af7aa15ce06dba4ca500c04e9ecc02d26",
     "skills/grilling/agents/openai.yaml": "7a38f72e9bb77dc8fcc072687abd676866c41169ed7a0c38f079ae9ede6255f8",
     "licenses/grilling-LICENSE": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
@@ -117,7 +117,11 @@
     "skills/setup-sonarqube/scripts/check-container-runtime.py": "38d829199bb7c8af2a025f5c7c5c7f8a41e106737a3c2564c0144d77bce0178c",
     "skills/setup-sonarqube/scripts/read-analysis.py": "62e070233e4111975a45a2a3d9d11a8808dd776020ca541ad89eec76684496b7",
     "skills/evaluate/SKILL.md": "908f3f243b2b6f0e590efd3cc24a385a22723e762132281774b324af499dbc7a",
-    "scripts/evaluation-config.py": "2c654ffb9652d830a7ec6de3fe55a41d1e9faa5a43d0ee1fef19831cd94ca2e8",
+    "scripts/evaluation-config.py": "e7b560b49a1fdf065bd62ec4a96fd3d0a7d568986f3125b2c83e4abf17dc75bd",
+    "scripts/kpi.py": "a0624f4b5bc7fb7b8c315188b53fcdd24fa404b768621de6d1777059c8f7e205",
+    "scripts/kpi_pairing.py": "43a7a448263935d18c0e6affbf6d6f69f0681a975c2f0672565cef255b8ae36e",
+    "scripts/kpi_approval.py": "5a4283e4532d6cccf420198871c9248e330a74d1f5e5e7d50dfef7a128d4cf85",
+    "scripts/kpi_history.py": "275627561345514915634b585ccbec0305177e760418b33ac1e7111637c2870e",
     "skills/onboarding/SKILL.md": "e5d8a8d2564a3ba4677e69952294941f00e276f84f106352893e4b3d0a1ca157",
     "skills/grill-with-docs/SKILL.md": "dae4c83f1b194bb8b43ee761cd1af991a6b4de4608f221cfeaaf7bead4358835",
     "skills/grill-with-docs/agents/openai.yaml": "6af4270dd2718f48d689810ba44f1edc752bed5711848e5ed75d67464ae70f50",
@@ -144,6 +148,6 @@
     "skills/setup-matt-pocock-skills/agents/openai.yaml": "c08b4989e1cb5c2dc4c558fddc1a9766c6a65e9698dbe473f2d7d2ee32856107",
     "licenses/mattpocock-skills-LICENSE": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
     "scripts/setup-wayfinder.py": "84607de295b623d778820f21e667ddae72450665a622669cd0286116809bb349",
-    "assets/global-stack-policy.md": "49c36680b0d6c0cb453c9fb7e1a89c37440f8e5ebcccb87c99683ac4533454fd"
+    "assets/global-stack-policy.md": "8ddeda885ef8d7e887689a5aadf1f8008637dc5ed7bf74f061fe512eebbb9c62"
   }
 }

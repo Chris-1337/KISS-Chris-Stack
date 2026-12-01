@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 
 
-DEFAULTS = {"grill-me": True, "grill-with-docs": True, "wayfinder": True, "wayfinder-tracker": {"provider": "local", "directory": ".scratch"}, "plan-mode": False, "evaluation": {"live": {"enabled": True}, "sonarqube": {"enabled": True}}}
+DEFAULTS = {"grill-me": True, "grill-with-docs": True, "wayfinder": True, "wayfinder-tracker": {"provider": "local", "directory": ".scratch"}, "plan-mode": False, "metrics-export-enabled": True, "evaluation": {"live": {"enabled": True}, "sonarqube": {"enabled": True}}}
 IS_RESERVED = getattr(ntpath, "isreserved", lambda value: PureWindowsPath(value).is_reserved())
 
 

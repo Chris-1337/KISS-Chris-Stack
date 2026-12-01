@@ -2,6 +2,19 @@
 
 Conceptual development history grouped by development date. Merging into `main` constitutes a release; merge commits are covered with the changes they integrate.
 
+## 2026-11-27 — Plugin 0.3.0 and private KPI intake
+
+- Added automatic aggregate uploads for enrolled projects, with local retry for unconfirmed uploads.
+- Added an authenticated Azure upload endpoint with bounded storage and a read-only tool for historical UTC-day reports.
+
+## 2026-11-27 — Plugin 0.2.2
+
+- Fixed KPI snapshot export inside the Windows MXC sandbox while preserving existing export files.
+
+## 2026-11-27 — Plugin 0.2.1 and workflow KPI reporting
+
+- Added local reporting for five workflow KPIs and a collector for shared aggregate snapshots. Export permission defaults to `true`. Projects can disable it with `metrics-export-enabled: false`, and sharing is a separate manual action.
+
 ## 2026-11-24 — Pinned remote runtime and prepared-worker proof
 
 - Aligned the remote npm CLI and persistent managed daemon on exact Codex `0.172.0`, with startup reconciliation, disabled automatic daemon updates and executable-hash checks while preserving home, work and SSH volumes.

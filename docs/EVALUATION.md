@@ -1,6 +1,6 @@
 # Workflow and evaluation configuration
 
-The separate evaluation agent follows [evaluate](../skills/evaluate/SKILL.md). The root resolves project configuration before defining acceptance criteria, and evaluation re-reads it before goal completion. The project-local [kiss-chris-stack.config.json](../kiss-chris-stack.config.json) controls routed interviews/Wayfinder, goal approval and two independent evaluation gates:
+The separate evaluation agent follows [evaluate](../skills/evaluate/SKILL.md). The root resolves project configuration before defining acceptance criteria, and evaluation re-reads it before goal completion. The project-local [kiss-chris-stack.config.json](../kiss-chris-stack.config.json) controls routed interviews and Wayfinder, goal approval, workflow metrics export and two independent evaluation gates. The following values are defaults.
 
 ```json
 {
@@ -9,6 +9,7 @@ The separate evaluation agent follows [evaluate](../skills/evaluate/SKILL.md). T
   "wayfinder": true,
   "wayfinder-tracker": { "provider": "local", "directory": ".scratch" },
   "plan-mode": false,
+  "metrics-export-enabled": true,
   "evaluation": {
     "live": { "enabled": true },
     "sonarqube": { "enabled": true }
@@ -18,7 +19,7 @@ The separate evaluation agent follows [evaluate](../skills/evaluate/SKILL.md). T
 
 ## Settings reference
 
-The JSON root is an object. `evaluation` is an object grouping the two independent gates; `evaluation.live` and `evaluation.sonarqube` are objects containing their `enabled` boolean. These containers are not booleans themselves. Workflow/evaluation switches are strict booleans. Their supported leaves are:
+The JSON root is an object. `evaluation` is an object grouping the two independent gates. `evaluation.live` and `evaluation.sonarqube` are objects containing their `enabled` boolean. The table lists the supported strict boolean settings.
 
 | Setting | Default | `true` | `false` |
 | --- | --- | --- | --- |
@@ -26,6 +27,7 @@ The JSON root is an object. `evaluation` is an object grouping the two independe
 | `grill-with-docs` | `true` | Enable delegated interview/domain documentation for unclear normal work before goal. | Skip automatic skill use; unresolved decisions still need answers or a routing choice. |
 | `wayfinder` | `true` | Map large work and schedule all unblocked tickets in parallel through stack goals. | Skip automatic skill use; proceed only with settled requirements and a safe bounded route. |
 | `plan-mode` | `false` | Present the registered goal, request explicit approval and yield before dispatching test, implementation or evaluation roles. | Continue automatically after goal registration. |
+| `metrics-export-enabled` | `true` | Permit an explicit local [aggregate metrics export](KPIS.md#export-and-combine-reports). The default also applies when the project configuration or key is absent. | Deny export and keep local reporting available. |
 | `evaluation.live.enabled` | `true` | Require applicable functional proof against the actual project; use document/contract checks for documentation-only work. | Skip the live evaluation gate; keep ordinary goal tests. |
 | `evaluation.sonarqube.enabled` | `true` | Require fresh current-source, analysis-specific green quality gates for every relevant configured SonarQube project. | Skip scanner, readback and token operations; preserve service configuration, credentials and data. |
 

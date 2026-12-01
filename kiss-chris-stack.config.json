@@ -3,6 +3,7 @@
   "grill-with-docs": true,
   "wayfinder": true,
   "plan-mode": false,
+  "metrics-export-enabled": true,
   "evaluation": {
     "live": {
       "enabled": true
