@@ -2,6 +2,13 @@
 
 Conceptual development history grouped by development date. Merging into `main` constitutes a release; merge commits are covered with the changes they integrate.
 
+## 2026-11-24 — Pinned remote runtime and prepared-worker proof
+
+- Aligned the remote npm CLI and persistent managed daemon on exact Codex `0.172.0`, with startup reconciliation, disabled automatic daemon updates and executable-hash checks while preserving home, work and SSH volumes.
+- Added a bounded repeatable headless proof for an already enrolled worker, requiring native root goal completion, fresh research controls, separate RED/GREEN/evaluation actors, scoped CodeGraph calls and independent fixture assertions. Unexpected approval requests stop the run for attention.
+- Bound prepared-worker enrollment to normal approval of the exact frozen plugin contents. Trusted hook declarations alone do not approve changed bundle contents; failed required hooks stop for attention without editing trust metadata.
+- Required delegated workers to finish their assignments, roots to check actual completion before dependent work, and repair tasks to use active dispatch rather than passive messages. Distinguished prepared-worker automation from first login, hook approval and initialization; retained historical mixed-runtime and controller-completion limits.
+
 ## 2026-11-23 — Full lifecycle and host verification
 
 ### Lifecycle, delivery and operations

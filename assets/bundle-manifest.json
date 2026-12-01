@@ -143,6 +143,7 @@
     "skills/setup-matt-pocock-skills/triage-labels.md": "ae512af838c78b8750471c42cd2b20fa32319553e61d84c9a23d171b40ce14aa",
     "skills/setup-matt-pocock-skills/agents/openai.yaml": "c08b4989e1cb5c2dc4c558fddc1a9766c6a65e9698dbe473f2d7d2ee32856107",
     "licenses/mattpocock-skills-LICENSE": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-    "scripts/setup-wayfinder.py": "84607de295b623d778820f21e667ddae72450665a622669cd0286116809bb349"
+    "scripts/setup-wayfinder.py": "84607de295b623d778820f21e667ddae72450665a622669cd0286116809bb349",
+    "assets/global-stack-policy.md": "49c36680b0d6c0cb453c9fb7e1a89c37440f8e5ebcccb87c99683ac4533454fd"
   }
 }

@@ -7,4 +7,5 @@ if [ ! -f /var/lib/kiss-ssh/ssh_host_ed25519_key ]; then
     ssh-keygen -q -t ed25519 -N '' -f /var/lib/kiss-ssh/ssh_host_ed25519_key
 fi
 mkdir -p /run/sshd
+runuser -u node -- python3 /usr/local/lib/kiss-remote-runtime.py reconcile
 exec /usr/sbin/sshd -D -e

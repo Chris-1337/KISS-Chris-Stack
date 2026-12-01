@@ -49,6 +49,8 @@ The root supplies context and boundaries to three different agents/sessions for 
 
 Sub-agents handle only their assigned role under the same root goal or ticket goal. They register no native goals and delegate no recursive groups of three. For documentation-only tasks, suitable document and contract checks serve as tests. If agents are unavailable, report the blocked workflow instead of silently combining roles. Direct workers perform their bounded edit and focused checks without this stack triad.
 
+Each delegated phase ends with its artifacts and a FINAL response, then immediately finishes its turn; it never waits for the parent after reporting. Further work arrives as a new follow-up task. Before dispatching a dependent phase, the root verifies the agent's actual completed status and its evidence. A mailbox update, progress message or receipt file alone does not establish completion. When messages do not start idle agents, the root uses the host's actual follow-up/resume-task assignment for further work; sending a message alone does not reactivate the phase.
+
 The orchestrator assigns failures to the responsible agent and continues repair and reevaluation until the goal is met. Pause for necessary user decisions/approval. Never infer success from prose alone. Before marking a native goal `complete` with `update_goal`, re-read evaluation configuration and require current-source evidence for all enabled applicable gates, including integrated ticket changes. Invalid configuration or failed required checks prevents completion. Record explicit disabled gates as skipped, never passed; other statuses follow host rules.
 
 ### SonarQube quality gates

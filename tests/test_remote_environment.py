@@ -9,12 +9,14 @@ import shutil
 import struct
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 
 HELPER = Path(__file__).parents[1] / "containers/remote/prepare.py"
 REAL_RUN = subprocess.run
+REMOTE = HELPER.parent
 
 
 def public_key():
@@ -110,6 +112,110 @@ def snapshot(root):
         for path in root.rglob("*")
         if path.is_file()
     }
+
+
+def test_remote_cli_and_image_are_exactly_pinned_to_supported_runtime():
+    dockerfile = (REMOTE / "Dockerfile").read_text()
+    compose = (REMOTE / "compose.yaml").read_text()
+    assert "ARG CODEX_VERSION=0.172.0\n" in dockerfile
+    assert "image: kiss-chris-stack:codex-0.172.0\n" in compose
+    assert "CODEX_VERSION: 0.172.0\n" in compose
+    config = tomllib.loads((REMOTE / "codex-container.toml").read_text())
+    assert config["approval_policy"] == "on-request"
+    assert config["cli_auth_credentials_store"] == "file"
+
+
+@pytest.fixture
+def runtime_helper():
+    path = REMOTE / "runtime.py"
+    assert path.is_file(), "Persistent homes need explicit CLI/daemon reconciliation"
+    spec = importlib.util.spec_from_file_location("remote_runtime_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_daemon_update_setting_preserves_existing_home(runtime_helper, tmp_path):
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "auth.json").write_bytes(b"protected-auth-sentinel")
+    (home / "config.toml").write_bytes(b"# existing normal hook trust\n")
+    settings = home / "app-server-daemon/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"other": {"keep": True}, "updater": {
+        "autoUpdateEnabled": True, "checkIntervalSeconds": 999}}))
+    before = {p: p.read_bytes() for p in (home / "auth.json", home / "config.toml")}
+
+    runtime_helper.disable_auto_update(home)
+    first = settings.read_bytes()
+    runtime_helper.disable_auto_update(home)
+
+    assert json.loads(first) == {"other": {"keep": True}, "updater": {
+        "autoUpdateEnabled": False, "checkIntervalSeconds": 999}}
+    assert settings.read_bytes() == first
+    assert all(p.read_bytes() == data for p, data in before.items())
+
+
+@pytest.mark.parametrize("content", ["broken", "[]", "null", '{"updater":false}',
+    '{"updater":null}', '{"updater":{},"updater":{}}'])
+def test_unsafe_daemon_settings_fail_without_replacement(runtime_helper, tmp_path, content):
+    settings = tmp_path / "app-server-daemon/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(content)
+    with pytest.raises((ValueError, RuntimeError)):
+        runtime_helper.disable_auto_update(tmp_path)
+    assert settings.read_text() == content
+
+
+def test_new_daemon_settings_disable_automatic_updates(runtime_helper, tmp_path):
+    runtime_helper.disable_auto_update(tmp_path)
+    assert json.loads((tmp_path / "app-server-daemon/settings.json").read_text()) == {
+        "updater": {"autoUpdateEnabled": False}}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Container POSIX symlink boundary")
+@pytest.mark.parametrize("link_parent", [False, True])
+def test_daemon_settings_reject_links(runtime_helper, tmp_path, link_parent):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    protected = outside / "settings.json"
+    protected.write_text('{"keep":true}')
+    home = tmp_path / "home"
+    home.mkdir()
+    if link_parent:
+        (home / "app-server-daemon").symlink_to(outside, target_is_directory=True)
+    else:
+        (home / "app-server-daemon").mkdir()
+        (home / "app-server-daemon/settings.json").symlink_to(protected)
+    with pytest.raises((ValueError, RuntimeError)):
+        runtime_helper.disable_auto_update(home)
+    assert protected.read_text() == '{"keep":true}'
+
+
+@pytest.mark.parametrize("cli_version,daemon_version,same_bytes,passes", [
+    ("0.172.0", "0.172.0", True, True),
+    ("0.166.0", "0.172.0", True, False),
+    ("0.172.0", "0.173.0", True, False),
+    ("0.172.0", "0.172.0", False, False),
+    ("0.172.0-dev", "0.172.0", True, False),
+])
+def test_exact_runtime_identity_fails_closed(runtime_helper, tmp_path, monkeypatch,
+        cli_version, daemon_version, same_bytes, passes):
+    cli, daemon = tmp_path / "cli", tmp_path / "daemon"
+    cli.write_bytes(b"native codex binary")
+    daemon.write_bytes(cli.read_bytes() if same_bytes else b"different same-version binary")
+    versions = {str(cli): cli_version, str(daemon): daemon_version}
+
+    def run(argv, **kwargs):
+        assert list(map(str, argv))[1:] == ["--version"]
+        return subprocess.CompletedProcess(argv, 0, "codex-cli " + versions[str(argv[0])] + "\n", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if passes:
+        runtime_helper.verify_runtime(cli, daemon)
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            runtime_helper.verify_runtime(cli, daemon)
 
 
 def test_fresh_preparation_creates_dedicated_key_and_pinned_target(
