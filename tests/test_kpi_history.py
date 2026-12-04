@@ -26,6 +26,18 @@ def envelope(day, source=SOURCE_A, sequence=1, count=1, version="0.2.2", workflo
     }}
 
 
+def model_envelope(day, source=SOURCE_A, sequence=1, count=1, *, public=False):
+    return {"received_at": f"{day}T13:00:00Z", "snapshot": {
+        "schema_version": 1, "source_id": source, "sequence": sequence,
+        "groups": [{
+            "task_category": "feature", "model": "gpt-6.2-sol", "reasoning": "high",
+            "started": count, "pending": 0, "completed": count, "passed": count,
+            "failed": 0, "first_pass": count, "corrected": 0, "escalated": 0,
+            "escalation_targets": [],
+        }],
+    }}
+
+
 def write_blob(inbox, day, *, slot=0, latest=False, public=False, **values):
     filename = "latest.json" if latest else f"day-{day.toordinal() % 180:03d}.json"
     prefix = "kpi-public-v1" if public else "kpi-v1"
@@ -33,6 +45,16 @@ def write_blob(inbox, day, *, slot=0, latest=False, public=False, **values):
     path = inbox / prefix / f"{slot:0{width}d}" / filename
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(envelope(day, **values)), encoding="utf-8")
+    return path
+
+
+def write_model_blob(inbox, day, *, slot=0, latest=False, public=False, **values):
+    filename = "latest.json" if latest else f"day-{day.toordinal() % 180:03d}.json"
+    prefix = "kpi-public-model-v1" if public else "kpi-model-v1"
+    width = 3 if public else 2
+    path = inbox / prefix / f"{slot:0{width}d}" / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(model_envelope(day, **values)), encoding="utf-8")
     return path
 
 
@@ -119,6 +141,24 @@ def test_public_history_uses_three_digit_slots_and_independent_retention(tmp_pat
     [retained] = owner_report(tmp_path, oldest, oldest)
     assert retained["sources"] == retained["public_sources"] == 1
     assert retained["groups"][0]["verified"] == 4
+
+
+def test_model_history_pools_separate_sources_and_carries_latest_counts(tmp_path, owner_report):
+    first = TODAY - timedelta(days=2)
+    second = first + timedelta(days=1)
+    quiet = second + timedelta(days=1)
+    write_blob(tmp_path, first, count=1)
+    write_model_blob(tmp_path, first, count=2)
+    write_model_blob(tmp_path, second, public=True, source=SOURCE_B, count=3)
+    write_model_blob(tmp_path, TODAY, count=4, sequence=2)
+
+    days = owner_report(tmp_path, first, TODAY)
+    assert [row["sources"] for row in days] == [1, 1, 1]
+    assert [row["model_sources"] for row in days] == [1, 2, 2]
+    assert [row.get("public_model_sources", 0) for row in days] == [0, 1, 1]
+    assert [row["groups"][0]["verified"] for row in days] == [1, 1, 1]
+    assert [row["model_groups"][0]["completed"] for row in days] == [2, 5, 7]
+    assert [row["model_groups"][0]["task_category"] for row in days] == ["feature"] * 3
 
 
 @pytest.mark.parametrize("start,end", [

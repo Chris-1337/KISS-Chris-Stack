@@ -25,10 +25,16 @@ CONFIG = runpy.run_path(str(ROOT / "scripts/evaluation-config.py"))
 EXPORT_SETTING = "metrics-export-enabled"
 CONFIG_FILE = "kiss-chris-stack.config.json"
 WORKFLOWS = ("direct", "stack", "wayfinder")
-HORIZON = 7 * 24 * 60 * 60
+TASK_CATEGORIES = ("plan", "architecture", "bug", "refactor", "feature", "test", "docs", "research",
+                   "visual", "operations", "other")
+REASONING_EFFORTS = ("default", "low", "medium", "high", "xhigh", "max", "ultra")
+DAY_SECONDS = 24 * 60 * 60
+HORIZON = 7 * DAY_SECONDS
+MAX_MODEL_REPORT_DAYS = 3650
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_BYTES = 256 * 1024
 UPLOAD_ACTIONS = ("pass", "fail", "feedback", "publish")
+UPLOAD_FAILURES = (OSError, HTTPException, ValueError, RecursionError, sqlite3.Error)
 UPLOAD_ERROR = "KPI upload was not confirmed. Retry with publish from this installation."
 UPLOAD_URL_ENV = "KISS_CHRIS_STACK_KPI_UPLOAD_URL"
 UPLOAD_TOKEN_ENV = "KISS_CHRIS_STACK_KPI_UPLOAD_TOKEN"
@@ -38,10 +44,21 @@ COUNTS = (
     "interventions", "intervened", "feedback_yes", "feedback_no",
 )
 LABELS = ("plugin_version", "workflow")
+MODEL_LABELS = ("task_category", "model", "reasoning")
+MODEL_COUNTS = ("started", "pending", "completed", "passed", "failed", "first_pass", "corrected", "escalated")
+MODEL_TARGETS = "escalation_targets"
+WORKFLOW_STREAM, MODEL_STREAM = "workflow", "model"
 HISTOGRAM = "duration_minutes"
 CORRECTIONS = "corrections"
 INTERVENTIONS = "interventions"
 EVALUATED = "evaluated"
+MODEL_SNAPSHOT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS model_snapshot (
+    destination TEXT NOT NULL, source_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+    payload BLOB NOT NULL, delivered INTEGER NOT NULL CHECK (delivered IN (0, 1)),
+    PRIMARY KEY (destination, source_id)
+);
+"""
 SQL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, plugin_version TEXT NOT NULL, workflow TEXT NOT NULL,
@@ -55,14 +72,22 @@ CREATE TABLE IF NOT EXISTS pending_upload (
     sequence INTEGER NOT NULL, payload BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS explicit_upload (id INTEGER PRIMARY KEY CHECK (id = 1));
-"""
+CREATE TABLE IF NOT EXISTS model_attribution (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+    task_category TEXT NOT NULL, model TEXT NOT NULL, reasoning TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS model_escalations (
+    run_id TEXT NOT NULL REFERENCES model_attribution(run_id), ordinal INTEGER NOT NULL,
+    model TEXT NOT NULL, reasoning TEXT NOT NULL, PRIMARY KEY (run_id, ordinal)
+);
+""" + MODEL_SNAPSHOT_SCHEMA
 INSTALLATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (path TEXT PRIMARY KEY NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshot (
     id INTEGER PRIMARY KEY CHECK (id = 1), source_id TEXT NOT NULL, sequence INTEGER NOT NULL,
     payload BLOB NOT NULL, delivered INTEGER NOT NULL CHECK (delivered IN (0, 1))
 );
-"""
+""" + MODEL_SNAPSHOT_SCHEMA
 
 
 def valid_version(value):
@@ -95,12 +120,17 @@ def open_store(path, schema=SQL_SCHEMA):
         yield store
 
 
-def start(store, workflow, now):
+def start(store, args, now):
     run_id = str(uuid4())
     store.execute(
         "INSERT INTO runs (id, plugin_version, workflow, started) VALUES (?, ?, ?, ?)",
-        (run_id, plugin_version(), workflow, now),
+        (run_id, plugin_version(), args.workflow, now),
     )
+    if args.task_category is not None:
+        store.execute(
+            "INSERT INTO model_attribution (run_id, task_category, model, reasoning) VALUES (?, ?, ?, ?)",
+            (run_id, args.task_category, args.model, args.reasoning),
+        )
     return run_id
 
 
@@ -138,6 +168,28 @@ def evaluate(store, run):
     store.execute("UPDATE runs SET evaluated = 1 WHERE id = ?", (run["id"],))
 
 
+def escalate(store, run, ordinal, model, reasoning):
+    last_ordinal = store.execute(
+        "SELECT COALESCE(MAX(ordinal), 0) FROM model_escalations WHERE run_id = ?", (run["id"],)
+    ).fetchone()[0]
+    if 0 < ordinal <= last_ordinal:
+        previous = store.execute(
+            "SELECT model, reasoning FROM model_escalations WHERE run_id = ? AND ordinal = ?",
+            (run["id"], ordinal),
+        ).fetchone()
+        if (previous["model"], previous["reasoning"]) != (model, reasoning):
+            raise ValueError("Escalation ordinal already recorded with a different target")
+        return
+    if run["outcome"] or ordinal != last_ordinal + 1:
+        raise ValueError("Use the next positive escalation ordinal on an open run")
+    if store.execute("SELECT 1 FROM model_attribution WHERE run_id = ?", (run["id"],)).fetchone() is None:
+        raise ValueError("Escalation requires model attribution at run start")
+    store.execute(
+        "INSERT INTO model_escalations (run_id, ordinal, model, reasoning) VALUES (?, ?, ?, ?)",
+        (run["id"], ordinal, model, reasoning),
+    )
+
+
 def feedback(store, run, response):
     if not run["outcome"]:
         raise ValueError("Feedback is available for terminal runs")
@@ -158,6 +210,8 @@ def record_event(store, args, now):
             observe(store, run, CORRECTIONS, args.ordinal)
         case "intervention":
             observe(store, run, INTERVENTIONS, args.ordinal)
+        case "escalation":
+            escalate(store, run, args.ordinal, args.model, args.reasoning)
         case "pass" | "fail":
             return finish(store, run, args.action, now)
         case "feedback":
@@ -199,6 +253,48 @@ def local_groups(store, now):
             groups[label] = empty_group(*label)
         count_run(groups[label], run, now)
     return groups
+
+
+def model_groups(store, since):
+    period = {"since": since}
+    rows = store.execute("""
+        WITH attributed_runs AS (
+            SELECT attribution.task_category, attribution.model, attribution.reasoning,
+                   runs.outcome, runs.corrections,
+                   EXISTS (SELECT 1 FROM model_escalations WHERE run_id = runs.id) AS escalated
+            FROM model_attribution AS attribution JOIN runs ON runs.id = attribution.run_id
+            WHERE :since IS NULL OR runs.started >= :since
+        )
+        SELECT task_category, model, reasoning,
+               COUNT(*) AS started,
+               COUNT(CASE WHEN outcome IS NULL THEN 1 END) AS pending,
+               COUNT(outcome) AS completed,
+               COUNT(CASE WHEN outcome = 'pass' THEN 1 END) AS passed,
+               COUNT(CASE WHEN outcome = 'fail' THEN 1 END) AS failed,
+               COUNT(CASE WHEN outcome = 'pass' AND corrections = 0 AND escalated = 0 THEN 1 END) AS first_pass,
+               SUM(corrections > 0) AS corrected,
+               SUM(escalated) AS escalated
+        FROM attributed_runs
+        GROUP BY task_category, model, reasoning
+        ORDER BY task_category, model, reasoning
+    """, period)
+    groups = {row[:3]: dict(row, escalation_targets=[]) for row in rows}
+    targets = store.execute("""
+        SELECT attribution.task_category, attribution.model, attribution.reasoning,
+               escalation.model AS target_model, escalation.reasoning AS target_reasoning, COUNT(*) AS count
+        FROM model_escalations AS escalation
+        JOIN model_attribution AS attribution ON attribution.run_id = escalation.run_id
+        JOIN runs ON runs.id = attribution.run_id
+        WHERE :since IS NULL OR runs.started >= :since
+        GROUP BY attribution.task_category, attribution.model, attribution.reasoning,
+                 escalation.model, escalation.reasoning
+        ORDER BY escalation.model, escalation.reasoning
+    """, period)
+    for row in targets:
+        groups[row[:3]]["escalation_targets"].append({
+            "model": row["target_model"], "reasoning": row["target_reasoning"], "count": row["count"],
+        })
+    return list(groups.values())
 
 
 def rank_at(histogram, rank):
@@ -257,14 +353,19 @@ def allow_export(project):
         raise ValueError(f"Export is disabled by {EXPORT_SETTING}=false")
 
 
-def export_snapshot(store, now):
+def export_source(store):
     row = store.execute("SELECT source_id, sequence FROM exports").fetchone()
-    if row is None:
-        source_id, sequence = str(uuid4()), 1
-        store.execute("INSERT INTO exports VALUES (?, ?)", (source_id, sequence))
-    else:
-        source_id, sequence = row["source_id"], row["sequence"] + 1
-        store.execute("UPDATE exports SET sequence = ?", (sequence,))
+    if row is not None:
+        return tuple(row)
+    source_id = str(uuid4())
+    store.execute("INSERT INTO exports VALUES (?, 0)", (source_id,))
+    return source_id, 0
+
+
+def export_snapshot(store, now):
+    source_id, previous = export_source(store)
+    sequence = previous + 1
+    store.execute("UPDATE exports SET sequence = ?", (sequence,))
     groups = local_groups(store, now)
     return {
         "schema_version": 1,
@@ -311,6 +412,27 @@ def queue_explicit_upload(store, destination, changed, now):
         return None
 
 
+def queue_model_upload(store, destination, source, groups):
+    previous = store.execute("""
+        SELECT sequence, payload, delivered FROM model_snapshot WHERE destination = ? AND source_id = ?
+    """, (destination, source)).fetchone()
+    if previous is None and not groups:
+        return None
+    sequence = previous["sequence"] if previous is not None else 1
+    snapshot = {"schema_version": 1, "source_id": source, "sequence": sequence, "groups": groups}
+    payload = upload_bytes(snapshot)
+    if previous is not None:
+        if previous["payload"] == payload:
+            return None if previous["delivered"] else (source, sequence, payload)
+        sequence += 1
+        snapshot["sequence"] = sequence
+        payload = upload_bytes(snapshot)
+    validate_model_snapshot(snapshot)
+    store.execute("INSERT OR REPLACE INTO model_snapshot VALUES (?, ?, ?, ?, 0)",
+                  (destination, source, sequence, payload))
+    return source, sequence, payload
+
+
 class NoUploadRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Upload credentials are scoped to the configured endpoint.
@@ -333,30 +455,60 @@ def submit_upload(url, key, payload, timeout, *, header="X-Functions-Key"):
             raise ValueError("KPI receiver did not accept the snapshot")
 
 
-def deliver_upload(path, project, upload, pending, now):
-    url, key, destination = upload
-    sequence, payload = pending
-    allow_export(project)
-    from kpi_pairing import UPLOAD_URL
+def model_url(workflow_url):
+    return workflow_url.removesuffix("/snapshots") + "/model-snapshots"
 
-    target, built_in = urlsplit(url), urlsplit(UPLOAD_URL)
-    same_aca = (target.hostname == built_in.hostname and (target.port or 443) == (built_in.port or 443)
-                and target.path == built_in.path)
-    if same_aca:
-        correct_installation_upload(path, project, now)
-        allow_export(project)
-    submit_upload(url, key, payload, ACA_UPLOAD_TIMEOUT if same_aca else 5)
+
+def acknowledge_model_upload(store, destination, source, sequence):
+    store.execute("UPDATE model_snapshot SET delivered = 1 WHERE destination = ? AND source_id = ? AND sequence = ?",
+                  (destination, source, sequence))
+
+
+def deliver_upload(path, project, upload, stream, pending, timeout):
+    url, key, destination = upload
+    allow_export(project)
+    if stream == MODEL_STREAM:
+        source, sequence, payload = pending
+        submit_upload(model_url(url), key, payload, timeout)
+        with open_store(path) as store:
+            acknowledge_model_upload(store, destination, source, sequence)
+        return
+    sequence, payload = pending
+    submit_upload(url, key, payload, timeout)
     with open_store(path) as store:
         store.execute("DELETE FROM pending_upload WHERE destination = ? AND sequence = ?", (destination, sequence))
 
 
-def deliver_pending_upload(path, args, upload, pending, now):
-    if pending is None:
-        return
+def deliver_streams(pending, deliver, blocked=()):
+    failures = set(blocked)
+    for stream, snapshot in pending.items():
+        if snapshot is not None and stream not in failures:
+            try:
+                deliver(stream, snapshot)
+            except UPLOAD_FAILURES:
+                failures.add(stream)
+    return failures
+
+
+def deliver_pending_upload(path, project, upload, pending, now):
+    if upload is None or not any(pending.values()):
+        return False
+    from kpi_pairing import UPLOAD_URL
+
+    target, built_in = urlsplit(upload[0]), urlsplit(UPLOAD_URL)
+    same_aca = (target.hostname == built_in.hostname and (target.port or 443) == (built_in.port or 443)
+                and target.path == built_in.path)
     try:
-        deliver_upload(path, args.project, upload, pending, now)
-    except (OSError, HTTPException, ValueError, RecursionError, sqlite3.Error):
-        report_upload_error(args)
+        allow_export(project)
+        blocked = correct_installation_upload(path, project, now) if same_aca else ()
+        timeout = ACA_UPLOAD_TIMEOUT if same_aca else 5
+        failures = deliver_streams(
+            pending, lambda stream, snapshot: deliver_upload(path, project, upload, stream, snapshot, timeout),
+            blocked,
+        )
+    except UPLOAD_FAILURES:
+        return True
+    return bool(failures)
 
 
 def report_upload_error(args):
@@ -388,22 +540,26 @@ def installation_project_store(project):
     database = local_store(project).absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(database, uri=True)) as store:
         store.row_factory = sqlite3.Row
+        store.execute("BEGIN")
         yield None if explicitly_enrolled(store) else store
 
 
 def installation_groups(store, now):
-    projects, snapshots = [], []
+    projects, snapshots, models = [], [], []
     for row in store.execute("SELECT path FROM projects ORDER BY path"):
         project = Path(row["path"])
         with installation_project_store(project) as project_store:
             if project_store is None:
                 continue
             snapshots.append({"groups": local_groups(project_store, now).values()})
+            # Older project stores can still contribute workflow counts without a schema update.
+            if project_store.execute("SELECT 1 FROM sqlite_master WHERE name = 'model_attribution'").fetchone():
+                models.append({"groups": model_groups(project_store, None)})
         projects.append(project)
-    return projects, pool_groups(snapshots)
+    return projects, pool_groups(snapshots), pool_model_groups(models)
 
 
-def queue_installation(store, source, groups, *, public=False):
+def queue_installation(store, source, groups):
     previous = store.execute("SELECT * FROM snapshot WHERE id = 1").fetchone()
     same_source = previous is not None and previous["source_id"] == source
     sequence = previous["sequence"] if same_source else 1
@@ -417,8 +573,6 @@ def queue_installation(store, source, groups, *, public=False):
         snapshot["sequence"] = sequence
         payload = upload_bytes(snapshot)
     store.execute("INSERT OR REPLACE INTO snapshot VALUES (1, ?, ?, ?, 0)", (source, sequence, payload))
-    if public and not same_source:
-        print(f"Aggregate KPI upload to Azure is enabled. Set {EXPORT_SETTING} to false to opt out.", file=sys.stderr)
     return sequence, payload
 
 
@@ -432,51 +586,78 @@ def installation_database_exists(database):
     return True
 
 
-def prepare_installation_upload(database, project, source, now, *, public):
+def queue_installation_uploads(store, source, url, workflows, models, *, public=False):
+    new_public_source = public and store.execute("""
+        SELECT 1 FROM snapshot WHERE source_id = ?
+        UNION ALL
+        SELECT 1 FROM model_snapshot WHERE destination = ? AND source_id = ?
+    """, (source, url, source)).fetchone() is None
+    pending, failures = {}, set()
+    for stream, queue in (
+        (WORKFLOW_STREAM, lambda: queue_installation(store, source, workflows)),
+        (MODEL_STREAM, lambda: queue_model_upload(store, url, source, models)),
+    ):
+        try:
+            pending[stream] = queue()
+        except (ValueError, RecursionError):
+            failures.add(stream)
+    if new_public_source and any(pending.values()):
+        print(f"Aggregate KPI upload to Azure is enabled. Set {EXPORT_SETTING} to false to opt out.", file=sys.stderr)
+    return pending, failures
+
+
+def prepare_installation_upload(database, project, source, url, now, *, public):
     installation_database_exists(database)
     with open_store(database, INSTALLATION_SCHEMA) as store:
         with installation_project_store(project) as current:
             if current is None:
-                return (), None
+                return (), {}, set()
         store.execute("INSERT OR IGNORE INTO projects VALUES (?)", (str(project),))
-        projects, groups = installation_groups(store, now)
-        pending = queue_installation(store, source, groups, public=public) if project in projects else None
-        return projects, pending
+        projects, workflows, models = installation_groups(store, now)
+        if project not in projects:
+            return (), {}, set()
+        pending, failures = queue_installation_uploads(store, source, url, workflows, models, public=public)
+        return projects, pending, failures
 
 
-def deliver_installation_snapshot(database, url, key, source, projects, pending):
+def deliver_installation_snapshot(database, url, key, source, projects, stream, pending):
     from kpi_pairing import PUBLIC_UPLOAD_URL
 
-    if pending is None:
-        return
-    sequence, payload = pending
     for included in projects:
         with installation_project_store(included) as project_store:
             if project_store is None:
                 raise ValueError("KPI upload permission changed before delivery")
     header = "X-KPI-Installation-Key" if url == PUBLIC_UPLOAD_URL else "X-Functions-Key"
+    if stream == MODEL_STREAM:
+        model_source, sequence, payload = pending
+        submit_upload(model_url(url), key, payload, ACA_UPLOAD_TIMEOUT, header=header)
+        with open_store(database, INSTALLATION_SCHEMA) as store:
+            acknowledge_model_upload(store, url, model_source, sequence)
+        return
+    sequence, payload = pending
     submit_upload(url, key, payload, ACA_UPLOAD_TIMEOUT, header=header)
     with open_store(database, INSTALLATION_SCHEMA) as store:
         store.execute("UPDATE snapshot SET delivered = 1 WHERE source_id = ? AND sequence = ?", (source, sequence))
 
 
 def installation_source_for_project(store, project):
-    row = store.execute(
-        "SELECT source_id FROM snapshot WHERE id = 1 AND EXISTS (SELECT 1 FROM projects WHERE path = ?)",
-        (project,),
-    ).fetchone()
+    row = store.execute("""
+        SELECT COALESCE((SELECT source_id FROM snapshot WHERE id = 1),
+                        (SELECT source_id FROM model_snapshot ORDER BY rowid DESC LIMIT 1)) AS source_id
+        WHERE EXISTS (SELECT 1 FROM projects WHERE path = ?)
+    """, (project,)).fetchone()
     return None if row is None else row["source_id"]
 
 
 def correct_installation_upload(path, project, now):
     database = path.parent / "installation.sqlite3"
     if not installation_database_exists(database):
-        return
+        return set()
     canonical = os.path.normcase(str(project.resolve()))
     with open_store(database, INSTALLATION_SCHEMA) as store:
         source = installation_source_for_project(store, canonical)
     if source is None:
-        return
+        return set()
 
     from kpi_pairing import installation_upload
 
@@ -486,15 +667,21 @@ def correct_installation_upload(path, project, now):
     with open_store(database, INSTALLATION_SCHEMA) as store:
         current = installation_source_for_project(store, canonical)
         if current is None:
-            return
+            return set()
         if current != source:
             raise ValueError("KPI installation source changed before switching upload modes")
-        projects, groups = installation_groups(store, now)
-        pending = queue_installation(store, source, groups)
-    deliver_installation_snapshot(database, url, key, source, projects, pending)
-    # Keep membership until a confirmed replacement excludes this explicit project.
-    with open_store(database, INSTALLATION_SCHEMA) as store:
-        store.execute("DELETE FROM projects WHERE path = ?", (canonical,))
+        projects, workflows, models = installation_groups(store, now)
+        pending, unavailable = queue_installation_uploads(store, source, url, workflows, models)
+    failures = deliver_streams(
+        pending, lambda stream, snapshot: deliver_installation_snapshot(
+            database, url, key, source, projects, stream, snapshot,
+        ), unavailable,
+    )
+    if not failures:
+        # Keep membership until both replacements exclude this explicit project.
+        with open_store(database, INSTALLATION_SCHEMA) as store:
+            store.execute("DELETE FROM projects WHERE path = ?", (canonical,))
+    return failures
 
 
 def deliver_installation(path, args, now):
@@ -509,9 +696,18 @@ def deliver_installation(path, args, now):
                 return
         source, key, url = installation_upload(path.parent / "installation.enrollment")
         database = path.parent / "installation.sqlite3"
-        projects, pending = prepare_installation_upload(database, project, source, now, public=url == PUBLIC_UPLOAD_URL)
-        deliver_installation_snapshot(database, url, key, source, projects, pending)
-    except (OSError, HTTPException, ValueError, RecursionError, sqlite3.Error):
+        projects, pending, unavailable = prepare_installation_upload(
+            database, project, source, url, now, public=url == PUBLIC_UPLOAD_URL,
+        )
+        failures = deliver_streams(
+            pending, lambda stream, snapshot: deliver_installation_snapshot(
+                database, url, key, source, projects, stream, snapshot,
+            ), unavailable,
+        )
+    except UPLOAD_FAILURES:
+        report_upload_error(args)
+        return
+    if failures:
         report_upload_error(args)
 
 
@@ -569,7 +765,7 @@ def validate_group(group):
     group[HISTOGRAM] = validate_histogram(group[HISTOGRAM], passed)
 
 
-def validate_snapshot(snapshot):
+def validate_aggregate_snapshot(snapshot, labels, validate):
     if not isinstance(snapshot, dict) or snapshot.keys() != {"schema_version", "source_id", "sequence", "groups"}:
         raise ValueError("Invalid snapshot fields")
     version, source_id, sequence = (snapshot[key] for key in ("schema_version", "source_id", "sequence"))
@@ -579,13 +775,59 @@ def validate_snapshot(snapshot):
         raise ValueError("Invalid snapshot source ID")
     if not isinstance(snapshot["groups"], list):
         raise ValueError("Snapshot groups must be an array")
-    labels = set()
+    seen = set()
     for group in snapshot["groups"]:
-        validate_group(group)
-        label = (group["plugin_version"], group["workflow"])
-        if label in labels:
+        validate(group)
+        label = tuple(group[key] for key in labels)
+        if label in seen:
             raise ValueError("Duplicate aggregate group")
-        labels.add(label)
+        seen.add(label)
+
+
+def validate_snapshot(snapshot):
+    validate_aggregate_snapshot(snapshot, LABELS, validate_group)
+
+
+def validate_model_group(group):
+    if not isinstance(group, dict) or group.keys() != {*MODEL_LABELS, *MODEL_COUNTS, MODEL_TARGETS}:
+        raise ValueError("Invalid model aggregate fields")
+    if (group["task_category"] not in TASK_CATEGORIES or not valid_model_id(group["model"])
+            or group["reasoning"] not in REASONING_EFFORTS):
+        raise ValueError("Invalid model aggregate label")
+    if not all(nonnegative(group[key]) for key in MODEL_COUNTS):
+        raise ValueError("Invalid model aggregate counts")
+    corrected, escalated = group["corrected"], group["escalated"]
+    if (group["started"] != group["pending"] + group["completed"]
+            or group["completed"] != group["passed"] + group["failed"]
+            or not 0 <= group["passed"] - group["first_pass"] <= corrected + escalated
+            or group["first_pass"] + max(corrected, escalated) > group["started"]):
+        raise ValueError("Inconsistent model aggregate counts")
+    validate_model_targets(group[MODEL_TARGETS], escalated)
+
+
+def validate_model_targets(targets, escalated):
+    if not isinstance(targets, list):
+        raise ValueError("Escalation targets must be an array")
+    seen = set()
+    total = 0
+    for target in targets:
+        if not isinstance(target, dict) or target.keys() != {"model", "reasoning", "count"}:
+            raise ValueError("Invalid escalation target fields")
+        model, reasoning, count = target["model"], target["reasoning"], target["count"]
+        if (not valid_model_id(model) or reasoning not in REASONING_EFFORTS
+                or not nonnegative(count) or count == 0):
+            raise ValueError("Invalid escalation target")
+        label = (model, reasoning)
+        if label in seen:
+            raise ValueError("Duplicate escalation target")
+        seen.add(label)
+        total += count
+    if bool(total) != bool(escalated) or total < escalated:
+        raise ValueError("Escalation counts do not match model totals")
+
+
+def validate_model_snapshot(snapshot):
+    validate_aggregate_snapshot(snapshot, MODEL_LABELS, validate_model_group)
 
 
 def read_snapshot(path):
@@ -634,16 +876,52 @@ def pool_groups(snapshots):
     return result
 
 
+def pool_model_groups(snapshots):
+    groups, targets = {}, {}
+    for snapshot in snapshots:
+        for group in snapshot["groups"]:
+            label = tuple(group[key] for key in MODEL_LABELS)
+            pooled = groups.setdefault(label, dict(zip(MODEL_LABELS, label)) | dict.fromkeys(MODEL_COUNTS, 0))
+            for key in MODEL_COUNTS:
+                pooled[key] += group[key]
+            counts = targets.setdefault(label, Counter())
+            for target in group[MODEL_TARGETS]:
+                counts[target["model"], target["reasoning"]] += target["count"]
+    return [
+        dict(groups[label], escalation_targets=[
+            {"model": model, "reasoning": reasoning, "count": count}
+            for (model, reasoning), count in sorted(targets[label].items())
+        ])
+        for label in sorted(groups)
+    ]
+
+
 def combined_groups(directory):
     return pool_groups(latest_snapshots(directory))
+
+
+def valid_model_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,63}", value) is not None
+
+
+def model_id(value):
+    if not valid_model_id(value):
+        raise argparse.ArgumentTypeError("Use a model ID of up to 64 lowercase letters, digits, dots or hyphens")
+    return value
 
 
 def parser_for_cli():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path.cwd(), help="Project whose local runs to use")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("start").add_argument("workflow", choices=WORKFLOWS)
+    start_command = commands.add_parser("start")
+    start_command.add_argument("workflow", choices=WORKFLOWS)
+    start_command.add_argument("--task-category", choices=TASK_CATEGORIES)
+    start_command.add_argument("--model", type=model_id)
+    start_command.add_argument("--reasoning", choices=REASONING_EFFORTS)
     commands.add_parser("report").add_argument("inbox", type=Path, nargs="?")
+    model_report = commands.add_parser("model-report", help="Report model attribution from this project's local runs")
+    model_report.add_argument("--days", type=int, help=f"Include runs started in the last 1 to {MAX_MODEL_REPORT_DAYS} days")
     commands.add_parser("export").add_argument("output", type=Path)
     commands.add_parser("publish", help="Retry a pending KPI upload from this installation")
     for command in ("evaluation", "correction", "intervention", "pass", "fail", "feedback"):
@@ -653,6 +931,11 @@ def parser_for_cli():
             event.add_argument("ordinal", type=int)
         if command == "feedback":
             event.add_argument("response", choices=("yes", "no"))
+    escalation = commands.add_parser("escalation")
+    escalation.add_argument("run_id")
+    escalation.add_argument("ordinal", type=int)
+    escalation.add_argument("model", type=model_id)
+    escalation.add_argument("reasoning", choices=REASONING_EFFORTS)
     return parser
 
 
@@ -662,36 +945,64 @@ def execute(args):
         return
     if not args.project.is_dir():
         raise ValueError("Project must be an existing directory")
+    if args.action == "start":
+        supplied = (args.task_category is not None, args.model is not None, args.reasoning is not None)
+        if any(supplied) and not all(supplied):
+            raise ValueError("Supply --task-category, --model and --reasoning together")
+    if args.action == "model-report" and args.days is not None and not 1 <= args.days <= MAX_MODEL_REPORT_DAYS:
+        raise ValueError(f"--days must be between 1 and {MAX_MODEL_REPORT_DAYS}")
     now = int(time.time())
     path = local_store(args.project)
     if args.action == "export":
         allow_export(args.project)
-    wants_upload = args.action in UPLOAD_ACTIONS
-    explicit = wants_upload and (UPLOAD_URL_ENV in os.environ or UPLOAD_TOKEN_ENV in os.environ)
-    upload = upload_settings(args) if explicit else None
-    with open_store(path) as store:
-        result = execute_local(store, args, now)
-        pending = queue_explicit_upload(store, upload[2], result is True, now) if upload else None
-        automatic = wants_upload and not explicit and not explicitly_enrolled(store)
-    deliver_pending_upload(path, args, upload, pending, now)
-    if automatic:
-        deliver_installation(path, args, now)
-    elif wants_upload and not explicit and args.action == "publish":
-        raise ValueError("KPI upload requires the explicit enrollment for this project")
+    result = execute_with_uploads(path, args, now)
     if args.action == "start":
         print(result)
     elif args.action == "report":
         report(result)
+    elif args.action == "model-report":
+        print(json.dumps({"groups": result}, indent=2))
     elif args.action == "export":
         write_export(result, args.output)
+
+
+def execute_with_uploads(path, args, now):
+    wants_upload = args.action in UPLOAD_ACTIONS
+    explicit = wants_upload and (UPLOAD_URL_ENV in os.environ or UPLOAD_TOKEN_ENV in os.environ)
+    upload = upload_settings(args) if explicit else None
+    pending = {}
+    model_queue_failed = False
+    with open_store(path) as store:
+        result = execute_local(store, args, now)
+        if upload:
+            destination = upload[2]
+            pending[WORKFLOW_STREAM] = queue_explicit_upload(store, destination, result is True, now)
+            groups = model_groups(store, None)
+            if groups:
+                source, _ = export_source(store)
+                try:
+                    pending[MODEL_STREAM] = queue_model_upload(store, destination, source, groups)
+                except (ValueError, RecursionError):
+                    model_queue_failed = True
+        automatic = wants_upload and not explicit and not explicitly_enrolled(store)
+    if deliver_pending_upload(path, args.project, upload, pending, now) or model_queue_failed:
+        report_upload_error(args)
+    if automatic:
+        deliver_installation(path, args, now)
+    elif wants_upload and not explicit and args.action == "publish":
+        raise ValueError("KPI upload requires the explicit enrollment for this project")
+    return result
 
 
 def execute_local(store, args, now):
     match args.action:
         case "start":
-            return start(store, args.workflow, now)
+            return start(store, args, now)
         case "report":
             return local_groups(store, now)
+        case "model-report":
+            since = now - args.days * DAY_SECONDS if args.days is not None else None
+            return model_groups(store, since)
         case "export":
             return export_snapshot(store, now)
         case "publish":

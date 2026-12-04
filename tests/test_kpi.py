@@ -1,12 +1,15 @@
 """Observe plugin KPI contracts through the packaged Python entry point."""
 
+import hashlib
 import json
 import os
 import runpy
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
@@ -232,6 +235,136 @@ def test_real_subprocesses_persist_runs_and_export_only_aggregate_fields(tmp_pat
     configure(project, {"metrics-export-enabled": False})
     assert command(project, storage, "export", snapshot).returncode != 0
     assert snapshot.read_text(encoding="utf-8") == content
+
+
+def test_model_attribution_report_is_local_and_preserves_aggregate_v1(tmp_path):
+    project = tmp_path / "private project"
+    project.mkdir()
+    storage = tmp_path / "local store"
+
+    first = successful(command(
+        project, storage, "start", "stack", "--task-category", "feature",
+        "--model", "gpt-6.2-sol", "--reasoning", "high",
+    ))
+    second = successful(command(
+        project, storage, "start", "stack", "--task-category", "feature",
+        "--model", "gpt-6.2-sol", "--reasoning", "high",
+    ))
+    third = successful(command(
+        project, storage, "start", "direct", "--task-category", "bug",
+        "--model", "gpt-6.2-astra", "--reasoning", "xhigh",
+    ))
+
+    # One-shot means no corrections or escalation; passes still require evaluation.
+    successful(command(project, storage, "evaluation", first))
+    successful(command(project, storage, "pass", first))
+    successful(command(project, storage, "evaluation", second))
+    successful(command(project, storage, "correction", second, 1))
+    successful(command(project, storage, "pass", second))
+    successful(command(project, storage, "evaluation", third))
+    successful(command(project, storage, "fail", third))
+
+    report = json.loads(successful(command(project, storage, "model-report")))
+    groups = {(row["task_category"], row["model"], row["reasoning"]): row for row in report["groups"]}
+    assert groups[("feature", "gpt-6.2-sol", "high")]["completed"] == 2
+    assert groups[("feature", "gpt-6.2-sol", "high")]["passed"] == 2
+    assert groups[("feature", "gpt-6.2-sol", "high")]["failed"] == 0
+    assert groups[("feature", "gpt-6.2-sol", "high")]["first_pass"] == 1
+    assert groups[("feature", "gpt-6.2-sol", "high")]["corrected"] == 1
+    assert groups[("feature", "gpt-6.2-sol", "high")]["escalated"] == 0
+    assert groups[("bug", "gpt-6.2-astra", "xhigh")]["completed"] == 1
+    assert groups[("bug", "gpt-6.2-astra", "xhigh")]["passed"] == 0
+    assert groups[("bug", "gpt-6.2-astra", "xhigh")]["failed"] == 1
+
+    escalated = successful(command(
+        project, storage, "start", "stack", "--task-category", "architecture",
+        "--model", "gpt-6.2-sol", "--reasoning", "medium",
+    ))
+    successful(command(project, storage, "escalation", escalated, 1, "gpt-6.2-astra", "high"))
+    successful(command(project, storage, "escalation", escalated, 1, "gpt-6.2-astra", "high"))
+    escalation_report = json.loads(successful(command(project, storage, "model-report")))
+    architecture = next(row for row in escalation_report["groups"] if row["task_category"] == "architecture")
+    assert architecture["escalated"] == 1
+    assert architecture["escalation_targets"] == [
+        {"model": "gpt-6.2-astra", "reasoning": "high", "count": 1}
+    ]
+
+    output = tmp_path / "aggregate.json"
+    successful(command(project, storage, "export", output))
+    snapshot = json.loads(output.read_text(encoding="utf-8"))
+    assert snapshot["schema_version"] == 1
+    assert set(snapshot) == SNAPSHOT_FIELDS
+    assert all(set(row) == GROUP_FIELDS for row in snapshot["groups"])
+    assert all(value not in output.read_text(encoding="utf-8") for value in (
+        "task_category", "gpt-6.2-sol", "gpt-6.2-astra", "architecture", "feature", "bug",
+    ))
+    assert first not in output.read_text(encoding="utf-8")
+
+
+def test_model_metadata_migrates_existing_database_without_losing_runs(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    storage = tmp_path / "store"
+    storage.mkdir()
+    identity = os.path.normcase(str(project.resolve())).encode("utf-8")
+    database = storage / (hashlib.sha256(identity).hexdigest() + ".sqlite3")
+    with closing(sqlite3.connect(database)) as store, store:
+        store.executescript("""
+            CREATE TABLE runs (
+                id TEXT PRIMARY KEY, plugin_version TEXT NOT NULL, workflow TEXT NOT NULL,
+                started INTEGER NOT NULL, evaluated INTEGER NOT NULL DEFAULT 0,
+                corrections INTEGER NOT NULL DEFAULT 0, interventions INTEGER NOT NULL DEFAULT 0,
+                outcome TEXT, finished INTEGER, feedback TEXT
+            );
+            CREATE TABLE exports (source_id TEXT NOT NULL, sequence INTEGER NOT NULL);
+            CREATE TABLE pending_upload (
+                id INTEGER PRIMARY KEY CHECK (id = 1), destination TEXT NOT NULL,
+                sequence INTEGER NOT NULL, payload BLOB NOT NULL
+            );
+            CREATE TABLE explicit_upload (id INTEGER PRIMARY KEY CHECK (id = 1));
+        """)
+        store.execute(
+            "INSERT INTO runs (id, plugin_version, workflow, started) VALUES (?, ?, ?, ?)",
+            ("legacy-run", VERSION, "direct", START),
+        )
+
+    new_id = successful(command(
+        project, storage, "start", "stack", "--task-category", "docs",
+        "--model", "gpt-6.2-sol", "--reasoning", "default",
+    ))
+    UUID(new_id)
+    report = json.loads(successful(command(project, storage, "report")))
+    direct = next(row for row in report["groups"] if row["workflow"] == "direct")
+    assert direct["started"] == 1
+    model_report = json.loads(successful(command(project, storage, "model-report")))
+    assert any(row["task_category"] == "docs" for row in model_report["groups"])
+
+
+def test_model_report_can_limit_monthly_review_to_recent_runs(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    storage = tmp_path / "store"
+    for _ in range(2):
+        successful(command(
+            project, storage, "start", "stack", "--task-category", "feature",
+            "--model", "gpt-6.2-sol", "--reasoning", "medium",
+        ))
+
+    identity = os.path.normcase(str(project.resolve())).encode("utf-8")
+    database = storage / (hashlib.sha256(identity).hexdigest() + ".sqlite3")
+    with closing(sqlite3.connect(database)) as store, store:
+        store.execute("UPDATE runs SET started = ? WHERE id = (SELECT MIN(id) FROM runs)",
+                      (int(time.time()) - 40 * DAY,))
+
+    recent = json.loads(successful(command(project, storage, "model-report", "--days", 30)))
+    recent_group = recent["groups"][0]
+    assert {"started", "pending"} <= recent_group.keys()
+    assert recent_group["started"] == 1
+    assert recent_group["pending"] == 1
+
+    lifetime = json.loads(successful(command(project, storage, "model-report")))
+    lifetime_group = lifetime["groups"][0]
+    assert lifetime_group["started"] == 2
 
 
 def test_owner_pools_latest_installation_snapshots_by_counts_and_durations(tmp_path, invoke):

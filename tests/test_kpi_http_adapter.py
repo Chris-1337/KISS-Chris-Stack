@@ -59,8 +59,10 @@ def adapter(monkeypatch):
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.syspath_prepend(str(ADAPTER.parent))
-    endpoint = runpy.run_path(str(ADAPTER))["submit_snapshot"]
-    return SimpleNamespace(endpoint=endpoint, state=endpoint.__globals__, app=app, auth=auth,
+    endpoints = runpy.run_path(str(ADAPTER))
+    endpoint = endpoints["submit_snapshot"]
+    state = endpoint.__globals__
+    return SimpleNamespace(endpoint=endpoint, state=state, app=app, auth=auth,
                            anonymous=anonymous, functions=functions, blob=blob_sdk.BlobServiceClient,
                            credential=identity.ManagedIdentityCredential, not_modified=not_modified)
 
@@ -72,15 +74,18 @@ def request(headers=None, params=None, body=b"{}"):
 
 def test_binding_requires_a_function_key_and_only_decorates_post(adapter, monkeypatch):
     adapter.functions.FunctionApp.assert_called_once_with(http_auth_level=adapter.auth)
-    assert adapter.app.function_name.call_count == 3
+    assert adapter.app.function_name.call_count == 5
     adapter.app.function_name.assert_has_calls([
         call(name="submit_snapshot"), call(name="claim_enrollment"), call(name="submit_public_snapshot"),
+        call(name="submit_model_snapshot"), call(name="submit_public_model_snapshot"),
     ], any_order=True)
-    assert adapter.app.route.call_count == 3
+    assert adapter.app.route.call_count == 5
     adapter.app.route.assert_has_calls([
         call(route="v1/snapshots", methods=["POST"], auth_level=adapter.auth),
         call(route="v1/enrollment/claim", methods=["POST"], auth_level=adapter.anonymous),
         call(route="v1/public/snapshots", methods=["POST"], auth_level=adapter.anonymous),
+        call(route="v1/model-snapshots", methods=["POST"], auth_level=adapter.auth),
+        call(route="v1/public/model-snapshots", methods=["POST"], auth_level=adapter.anonymous),
     ], any_order=True)
     receiver = Mock()
     receiver.submit.return_value = (429, 37)
@@ -91,6 +96,34 @@ def test_binding_requires_a_function_key_and_only_decorates_post(adapter, monkey
     adapter.state["intake"].side_effect = OSError("fixture private error")
     reply = adapter.endpoint(request())
     assert reply.status_code == 503 and reply.headers == {"Cache-Control": "no-store"}
+
+
+@pytest.mark.parametrize(("name", "factory", "token_header"), [
+    ("submit_model_snapshot", "intake", "X-Functions-Key"),
+    ("submit_public_model_snapshot", "public_intake", "X-KPI-Installation-Key"),
+])
+def test_model_routes_delegate_to_model_receiver_with_existing_identity(adapter, monkeypatch, name, factory,
+                                                                         token_header):
+    if name == "submit_public_model_snapshot":
+        monkeypatch.setenv("KPI_PUBLIC_INGEST_ENABLED", "true")
+    endpoint = adapter.state[name]
+    receiver = Mock()
+    receiver.submit_model.return_value = (202, None)
+    monkeypatch.setitem(adapter.state, factory, Mock(return_value=receiver))
+    payload = b'{"model":"aggregate"}'
+    response = endpoint(request({token_header: "fixture-key"}, body=payload))
+    receiver.submit_model.assert_called_once_with("fixture-key", payload)
+    assert response.status_code == 202
+
+
+def test_public_model_route_stays_closed_without_explicit_gate(adapter, monkeypatch):
+    monkeypatch.delenv("KPI_PUBLIC_INGEST_ENABLED", raising=False)
+    intake = Mock()
+    monkeypatch.setitem(adapter.state, "public_intake", intake)
+    response = adapter.state["submit_public_model_snapshot"](
+        request({"X-KPI-Installation-Key": "fixture-key"}, body=b"{}"))
+    assert response.status_code == 503
+    intake.assert_not_called()
 
 
 @pytest.mark.parametrize(("headers", "params", "status"), [

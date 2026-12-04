@@ -22,6 +22,8 @@ CLI = Path(__file__).resolve().parents[1] / "scripts/kpi.py"
 ORIGIN = "https://ca-swf-kpi-marv1n.ashyocean-bb2caf77.germanywestcentral.azurecontainerapps.io"
 UPLOAD_URL = ORIGIN + "/api/v1/snapshots"
 PUBLIC_UPLOAD_URL = ORIGIN + "/api/v1/public/snapshots"
+MODEL_UPLOAD_URL = ORIGIN + "/api/v1/model-snapshots"
+PUBLIC_MODEL_UPLOAD_URL = ORIGIN + "/api/v1/public/model-snapshots"
 LEGACY_URL = "https://legacy.example.invalid/api/v1/snapshots"
 URL_ENV = "KISS_CHRIS_STACK_KPI_UPLOAD_URL"
 TOKEN_ENV = "KISS_CHRIS_STACK_KPI_UPLOAD_TOKEN"
@@ -45,7 +47,8 @@ def cli(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv(URL_ENV, raising=False)
     monkeypatch.delenv(TOKEN_ENV, raising=False)
 
-    state = SimpleNamespace(calls=[], sent=[], timeouts=[], offline=False, correction_limited=False)
+    state = SimpleNamespace(calls=[], sent=[], attempted=[], timeouts=[], offline=False,
+                            correction_limited=False)
     request_lock = Lock()
 
     def pair(state_path):
@@ -67,12 +70,13 @@ def cli(tmp_path, monkeypatch, capsys):
         headers = {name.lower(): value for name, value in request.header_items()}
         assert headers["content-type"] == "application/json"
         assert 0 < timeout <= 45
-        public = request.full_url == PUBLIC_UPLOAD_URL
+        public = "/public/" in request.full_url
         header = "x-kpi-installation-key" if public else "x-functions-key"
         assert ("x-functions-key" if public else "x-kpi-installation-key") not in headers
         if public:
             assert (metrics / "installation.enrollment").is_file(), "The key must survive retry before transmission"
         with request_lock:
+            state.attempted.append(request.full_url)
             state.sent.append((request.full_url, headers[header], request.data))
             state.timeouts.append(timeout)
         if state.offline:
@@ -203,6 +207,36 @@ def test_failed_first_public_upload_retries_same_snapshot_without_leaking_creden
     state.offline = False
     invoke(project, "publish")
     assert state.sent == [attempt, attempt]
+
+
+def test_attributed_public_run_uploads_separate_count_only_model_v1(public_cli):
+    (project, _), _, state, invoke, _, _ = public_cli
+    run_id = invoke(project, "start", "stack", "--task-category", "feature",
+                    "--model", "gpt-6.2-sol", "--reasoning", "high").out.strip()
+    invoke(project, "evaluation", run_id)
+    invoke(project, "pass", run_id)
+    invoke(project, "publish")
+    assert state.attempted == [PUBLIC_UPLOAD_URL, PUBLIC_MODEL_UPLOAD_URL]
+    workflow, model = state.sent
+    assert [workflow[0], model[0]] == [PUBLIC_UPLOAD_URL, PUBLIC_MODEL_UPLOAD_URL]
+    for url, key, payload in state.sent:
+        assert re.fullmatch(r"[A-Za-z0-9_-]{43}", key)
+    snapshot = json.loads(workflow[2])
+    assert set(snapshot) == {"schema_version", "source_id", "sequence", "groups"}
+    assert snapshot["schema_version"] == 1
+    model_snapshot = json.loads(model[2])
+    assert set(model_snapshot) == {"schema_version", "source_id", "sequence", "groups"}
+    model_group = model_snapshot["groups"][0]
+    assert set(model_group) == {"task_category", "model", "reasoning", "started", "pending", "completed",
+                                "passed", "failed", "first_pass", "corrected", "escalated", "escalation_targets"}
+    assert (model_group["task_category"], model_group["model"], model_group["reasoning"]) == (
+        "feature", "gpt-6.2-sol", "high")
+    for private in (run_id, str(project), project.name, "prompt", "description"):
+        assert private.encode() not in workflow[2] + model[2]
+    local = json.loads(invoke(project, "model-report").out)
+    assert local["groups"][0]["task_category"] == "feature"
+    assert local["groups"][0]["model"] == "gpt-6.2-sol"
+    assert local["groups"][0]["reasoning"] == "high"
 
 
 def test_already_approved_local_key_still_uploads_on_the_legacy_route(public_cli):

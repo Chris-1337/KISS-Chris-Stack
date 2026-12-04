@@ -31,6 +31,8 @@ SOURCE_SETTING = "KPI_SOURCE_REGISTRY"
 CLAIM_SETTING = "KPI_CLAIM_REGISTRY"
 KEY_VOLUME = "functions-keys"
 KEY_MOUNT = {"volumeName": KEY_VOLUME, "mountPath": "/run/secrets/functions-keys"}
+KEY_FUNCTIONS = ("submit_snapshot", "submit_model_snapshot")
+SNAPSHOT_PREFIXES = ("kpi-v1/", "kpi-model-v1/")
 SLOT_COUNT = 32
 CLAIM_SECONDS = 3600
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -81,8 +83,9 @@ def secret_name(slot):
     return f"kpi-source-{slot:02d}"
 
 
-def secret_mount(name):
-    return {"secretRef": name, "path": f"functions.submit_snapshot.{name}"}
+def secret_mounts(names, functions=KEY_FUNCTIONS):
+    return [{"secretRef": name, "path": f"functions.{function}.{name}"}
+            for name in sorted(names) for function in functions]
 
 
 def registry(env, setting):
@@ -131,10 +134,12 @@ def configuration_parts(properties, secret_values):
             "Unexpected secrets in the KPI receiver")
     mounts = [item for item in container.get("volumeMounts") or [] if item["volumeName"] == KEY_VOLUME]
     if expected:
+        expected_mounts = (secret_mounts(expected), secret_mounts(expected, KEY_FUNCTIONS[:1]))
         require(mounted is not None and mounted.get("storageType") == "Secret"
                 and mounts == [KEY_MOUNT]
-                and sorted(mounted.get("secrets") or [], key=lambda item: item["secretRef"])
-                == [secret_mount(name) for name in sorted(expected)], "Unexpected KPI key volume or mounts")
+                and any(sorted(mounted.get("secrets") or [], key=lambda item: item["path"])
+                        == sorted(candidate, key=lambda item: item["path"]) for candidate in expected_mounts),
+                "Unexpected KPI key volume or mounts")
     else:
         require(mounted is None and not mounts, "Unexpected empty KPI key mount")
     return configuration, template, container, env, sources, claims
@@ -147,7 +152,7 @@ def write_registries(parts, secret_values):
     mounts = [item for item in container.get("volumeMounts") or [] if item["volumeName"] != KEY_VOLUME]
     if secret_values:
         volumes.append({"name": KEY_VOLUME, "storageType": "Secret",
-                        "secrets": [secret_mount(name) for name in sorted(secret_values)]})
+                        "secrets": secret_mounts(secret_values)})
         mounts.append(dict(KEY_MOUNT))
     template["volumes"], container["volumeMounts"] = volumes, mounts
     update_setting(container, env, SOURCE_SETTING, sources)
@@ -240,7 +245,7 @@ def validate_app(app):
             and {name.lower() for name in identity["userAssignedIdentities"]} == {IDENTITY_ID.lower()}
             and configuration["activeRevisionsMode"].lower() == "single"
             and ingress["fqdn"] == APP_HOST and ingress["external"] is True
-            and ingress["allowInsecure"] is False and ingress["targetPort"] == 80
+            and ingress["allowInsecure"] is False and ingress["targetPort"] == 8080
             and scale["minReplicas"] == 0 and scale["maxReplicas"] == 1
             and IMAGE.fullmatch(container["image"]) and env["AzureWebJobsSecretStorageType"]["value"] == "containerapps"
             and env["AzureWebJobsStorage__accountName"]["value"] == "stswfkpiruntime"
@@ -267,13 +272,17 @@ def read_secrets(token):
 
 
 def occupied_slots():
-    names = json.loads(az("storage", "blob", "list", "--account-name", METRICS_ACCOUNT, "--container-name",
-                          "kpi-snapshots", "--prefix", "kpi-v1/", "--num-results", "*", "--auth-mode", "login",
-                          "--query", "[].name"))
-    require(isinstance(names, list) and all(isinstance(name, str) for name in names),
-            "Azure returned an invalid KPI storage inventory")
-    matches = (re.match(r"kpi-v1/(\d{2})(?:/|$)", name, re.ASCII) for name in names)
-    return {int(match[1]) for match in matches if match is not None}
+    slots = set()
+    for prefix in SNAPSHOT_PREFIXES:
+        names = json.loads(az("storage", "blob", "list", "--account-name", METRICS_ACCOUNT, "--container-name",
+                              "kpi-snapshots", "--prefix", prefix, "--num-results", "*", "--auth-mode", "login",
+                              "--query", "[].name"))
+        require(isinstance(names, list) and all(isinstance(name, str) for name in names),
+                "Azure returned an invalid KPI storage inventory")
+        matches = (re.match(r"(\d{2})(?:/|$)", name[len(prefix):], re.ASCII)
+                   for name in names if name.startswith(prefix))
+        slots.update(int(match[1]) for match in matches if match is not None)
+    return slots
 
 
 def expected_settings(properties):

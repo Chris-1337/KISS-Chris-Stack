@@ -16,7 +16,13 @@ import kpi
 RETENTION_DAYS = 180
 APPROVED_PREFIX = "kpi-v1"
 PUBLIC_PREFIX = "kpi-public-v1"
-SOURCE_LAYOUTS = {APPROVED_PREFIX: (32, 2), PUBLIC_PREFIX: (128, 3)}
+APPROVED_MODEL_PREFIX = "kpi-model-v1"
+PUBLIC_MODEL_PREFIX = "kpi-public-model-v1"
+SOURCE_LAYOUTS = {
+    APPROVED_PREFIX: (32, 2), PUBLIC_PREFIX: (128, 3),
+    APPROVED_MODEL_PREFIX: (32, 2), PUBLIC_MODEL_PREFIX: (128, 3),
+}
+MODEL_PREFIXES = (APPROVED_MODEL_PREFIX, PUBLIC_MODEL_PREFIX)
 MAX_ENVELOPE_BYTES = kpi.MAX_UPLOAD_BYTES + 128
 
 
@@ -42,7 +48,9 @@ def file_kind(path):
 def archive_paths(path):
     kind = file_kind(path)
     if kind == stat.S_IFREG:
-        namespace = PUBLIC_PREFIX if path.parent.parent.name == PUBLIC_PREFIX else APPROVED_PREFIX
+        namespace = path.parent.parent.name
+        if namespace not in SOURCE_LAYOUTS:
+            namespace = APPROVED_PREFIX
         yield path, namespace, None, None
         return
     if kind != stat.S_IFDIR:
@@ -86,7 +94,7 @@ def utc_receipt_day(value):
     return received.date()
 
 
-def read_envelope(path):
+def read_envelope(path, namespace):
     if file_kind(path) != stat.S_IFREG:
         raise ValueError(f"History envelope must be a regular file: {path.name}")
     with path.open("rb") as handle:
@@ -98,7 +106,8 @@ def read_envelope(path):
     if not isinstance(envelope, dict) or envelope.keys() != {"received_at", "snapshot"}:
         raise ValueError("Invalid history envelope fields")
     snapshot = envelope["snapshot"]
-    kpi.validate_snapshot(snapshot)
+    validate = kpi.validate_model_snapshot if namespace in MODEL_PREFIXES else kpi.validate_snapshot
+    validate(snapshot)
     day = utc_receipt_day(envelope["received_at"])
     canonical = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return day, snapshot, hashlib.sha256(canonical).digest()
@@ -116,7 +125,7 @@ def archive_index(path, oldest, today):
     seen = {}
     enrolled = {}
     for entry, namespace, source_slot, day_slot in archive_paths(path):
-        day, snapshot, digest = read_envelope(entry)
+        day, snapshot, digest = read_envelope(entry, namespace)
         check_receipt_day(day, day_slot, today, entry)
         if day < oldest:
             continue
@@ -140,10 +149,20 @@ def summarize_day(snapshots):
 
 
 def day_report(day, latest):
-    report = {"day": day.isoformat(), "sources": len(latest), "groups": summarize_day(latest.values())}
-    public_sources = sum(namespace == PUBLIC_PREFIX for namespace, _ in latest)
+    workflows, models = {}, {}
+    for source, snapshot in latest.items():
+        target = models if source[0] in MODEL_PREFIXES else workflows
+        target[source] = snapshot
+    report = {"day": day.isoformat(), "sources": len(workflows), "groups": summarize_day(workflows.values())}
+    public_sources = sum(namespace == PUBLIC_PREFIX for namespace, _ in workflows)
     if public_sources:
         report["public_sources"] = public_sources
+    if models:
+        report["model_sources"] = len(models)
+        report["model_groups"] = kpi.pool_model_groups(models.values())
+        public_model_sources = sum(namespace == PUBLIC_MODEL_PREFIX for namespace, _ in models)
+        if public_model_sources:
+            report["public_model_sources"] = public_model_sources
     return report
 
 
@@ -156,7 +175,7 @@ def daily_reports(index, start, end):
             previous = latest.get(source)
             if previous is not None and previous["sequence"] >= archive.sequence:
                 continue
-            actual_day, snapshot, digest = read_envelope(archive.path)
+            actual_day, snapshot, digest = read_envelope(archive.path, source[0])
             if actual_day != day or digest != archive.digest:
                 raise ValueError(f"History envelope changed during reporting: {archive.path.name}")
             latest[source] = snapshot

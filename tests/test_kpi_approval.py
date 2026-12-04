@@ -33,7 +33,7 @@ def deployment():
     claims = {OLD_SOURCE_ID: {"proof_sha256": "0" * 64, "expires_at": NOW + 60}}
     return {
         "configuration": {
-            "ingress": {"external": True, "allowInsecure": False, "targetPort": 80},
+            "ingress": {"external": True, "allowInsecure": False, "targetPort": 8080},
             "secrets": [{"name": "kpi-source-01"}],
         },
         "template": {
@@ -109,13 +109,67 @@ def test_approval_adds_one_slot_and_preserves_live_deployment(monkeypatch, deplo
     volume, = template["volumes"]
     assert volume["name"] == "functions-keys"
     assert volume["storageType"] == "Secret"
-    assert {item["secretRef"]: item["path"] for item in volume["secrets"]} == {
-        "kpi-source-01": "functions.submit_snapshot.kpi-source-01",
-        "kpi-source-03": "functions.submit_snapshot.kpi-source-03",
+    assert {(item["secretRef"], item["path"]) for item in volume["secrets"]} == {
+        ("kpi-source-01", "functions.submit_snapshot.kpi-source-01"),
+        ("kpi-source-01", "functions.submit_model_snapshot.kpi-source-01"),
+        ("kpi-source-03", "functions.submit_snapshot.kpi-source-03"),
+        ("kpi-source-03", "functions.submit_model_snapshot.kpi-source-03"),
     }
     output = capsys.readouterr()
     assert NEW_KEY not in output.out + output.err
     assert OLD_KEY not in output.out + output.err
+
+
+def test_approval_and_revocation_mount_the_same_key_for_both_snapshot_functions(monkeypatch, deployment):
+    approval = approval_module(monkeypatch)
+    deployment["template"]["containers"][0]["env"].append(
+        {"name": "UNRELATED_SETTING", "value": "preserve-me"})
+    approved = approval.approve_configuration(
+        deployment, {"kpi-source-01": OLD_KEY}, {0, 2}, PAIRING_CODE, NOW, NEW_KEY
+    )
+    configuration, template = approved["configuration"], approved["template"]
+    container, = template["containers"]
+    volume, = template["volumes"]
+    assert {(item["secretRef"], item["path"]) for item in volume["secrets"]} == {
+        ("kpi-source-01", "functions.submit_snapshot.kpi-source-01"),
+        ("kpi-source-01", "functions.submit_model_snapshot.kpi-source-01"),
+        ("kpi-source-03", "functions.submit_snapshot.kpi-source-03"),
+        ("kpi-source-03", "functions.submit_model_snapshot.kpi-source-03"),
+    }
+    assert {item["name"]: item["value"] for item in configuration["secrets"]} == {
+        "kpi-source-01": OLD_KEY, "kpi-source-03": NEW_KEY,
+    }
+    assert sum(item["value"] == NEW_KEY for item in configuration["secrets"]) == 1
+    assert {item["name"]: item["value"] for item in container["env"]}["UNRELATED_SETTING"] == "preserve-me"
+
+    revoked = approval.revoke_configuration(approved, {"kpi-source-01": OLD_KEY, "kpi-source-03": NEW_KEY},
+                                            SOURCE_ID)
+    volume, = revoked["template"]["volumes"]
+    assert {item["secretRef"] for item in volume["secrets"]} == {"kpi-source-01"}
+    assert {item["path"] for item in volume["secrets"]} == {
+        "functions.submit_snapshot.kpi-source-01",
+        "functions.submit_model_snapshot.kpi-source-01",
+    }
+    assert {item["name"]: item["value"] for item in revoked["configuration"]["secrets"]} == {
+        "kpi-source-01": OLD_KEY,
+    }
+    container, = revoked["template"]["containers"]
+    assert {item["name"]: item["value"] for item in container["env"]}["UNRELATED_SETTING"] == "preserve-me"
+
+
+def test_model_only_historical_slots_remain_occupied_for_approval(monkeypatch):
+    approval = approval_module(monkeypatch)
+    queried = []
+
+    def list_blobs(*arguments, output="json"):
+        prefix = arguments[arguments.index("--prefix") + 1]
+        queried.append(prefix)
+        return json.dumps([f"{prefix}07/latest.json"] if prefix == "kpi-model-v1/"
+                          else [f"{prefix}03/latest.json"])
+
+    monkeypatch.setattr(approval, "az", list_blobs)
+    assert approval.occupied_slots() == {3, 7}
+    assert set(queried) == {"kpi-v1/", "kpi-model-v1/"}
 
 
 @pytest.mark.parametrize(("occupied_slots", "code", "old_secrets", "new_key"), [
@@ -169,3 +223,30 @@ def test_validate_app_accepts_only_the_authorized_region(monkeypatch, deployment
     else:
         with pytest.raises(ValueError, match="authorized production app"):
             approval.validate_app(app)
+
+
+@pytest.mark.parametrize("port", [80, 8081])
+def test_validate_app_rejects_unexpected_target_port(monkeypatch, deployment, port):
+    approval = approval_module(monkeypatch)
+    deployment.update(environmentId=approval.ENVIRONMENT_ID, workloadProfileName="Consumption")
+    configuration = deployment["configuration"]
+    configuration.update(activeRevisionsMode="Single")
+    configuration["ingress"].update(fqdn=approval.APP_HOST, targetPort=port)
+    container, = deployment["template"]["containers"]
+    container["image"] = "acrswfkpimarv1n.azurecr.io/kpi-receiver@sha256:" + "a" * 64
+    container["env"].extend([
+        {"name": "AzureWebJobsStorage__accountName", "value": "stswfkpiruntime"},
+        {"name": "AzureWebJobsStorage__credential", "value": "managedidentity"},
+        {"name": "KPI_STORAGE_ACCOUNT_URL", "value": f"https://{approval.METRICS_ACCOUNT}.blob.core.windows.net/"},
+    ])
+    app = {
+        "id": approval.APP_ID,
+        "kind": "functionapp",
+        "location": "germanywestcentral",
+        "tags": {"purpose": "kiss-kpi-https-intake"},
+        "identity": {"type": "SystemAssigned, UserAssigned", "userAssignedIdentities": {approval.IDENTITY_ID: {}}},
+        "properties": deployment,
+    }
+
+    with pytest.raises(ValueError, match="authorized production app"):
+        approval.validate_app(app)

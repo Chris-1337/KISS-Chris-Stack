@@ -14,6 +14,7 @@ import pytest
 
 CLI = Path(__file__).resolve().parents[1] / "scripts/kpi.py"
 UPLOAD_URL = "https://intake.example.invalid/api/v1/snapshots"
+MODEL_UPLOAD_URL = "https://intake.example.invalid/api/v1/model-snapshots"
 UPLOAD_KEY = "test-only-kpi-upload-credential-1234567890123"
 URL_ENV = "KISS_CHRIS_STACK_KPI_UPLOAD_URL"
 KEY_ENV = "KISS_CHRIS_STACK_KPI_UPLOAD_TOKEN"
@@ -53,6 +54,13 @@ def cli(tmp_path, monkeypatch, capsys):
 
 def start_run(invoke):
     run_id = invoke("start", "direct")
+    invoke("evaluation", run_id)
+    return run_id
+
+
+def start_attributed_run(invoke):
+    run_id = invoke("start", "stack", "--task-category", "feature",
+                    "--model", "gpt-6.2-sol", "--reasoning", "high")
     invoke("evaluation", run_id)
     return run_id
 
@@ -151,3 +159,70 @@ def test_http_redirect_is_not_followed_or_given_the_upload_credential(cli, monke
 
     assert destinations == [UPLOAD_URL]
     assert json.loads(invoke("report"))["groups"][0]["failed"] == 1
+
+
+def test_attributed_model_details_stay_local_during_finish_and_publish(cli, monkeypatch):
+    project, _, invoke = cli
+    monkeypatch.setenv(URL_ENV, UPLOAD_URL)
+    monkeypatch.setenv(KEY_ENV, UPLOAD_KEY)
+    sent = []
+
+    def observe(_, request, timeout):
+        sent.append((request.full_url, request.data, request.headers))
+        return Accepted(b"")
+
+    monkeypatch.setattr(OpenerDirector, "open", observe)
+    run_id = start_attributed_run(invoke)
+    invoke("pass", run_id)
+    invoke("publish")
+    invoke("feedback", run_id, "yes")
+    assert {url for url, _, _ in sent} == {UPLOAD_URL, MODEL_UPLOAD_URL}
+    assert sum(url == UPLOAD_URL for url, _, _ in sent) == 2
+    assert sum(url == MODEL_UPLOAD_URL for url, _, _ in sent) == 1
+    payloads = [json.loads(data) for _, data, _ in sent]
+    workflow = [json.loads(data) for url, data, _ in sent if url == UPLOAD_URL]
+    models = [json.loads(data) for url, data, _ in sent if url == MODEL_UPLOAD_URL]
+    assert all(set(payload) == {"schema_version", "source_id", "sequence", "groups"}
+               for payload in workflow + models)
+    assert all(set(row) == {"workflow", "plugin_version", "started", "verified", "failed", "pending",
+                            "unknown", "late", "evaluated", "reworked", "interventions", "intervened",
+                            "feedback_yes", "feedback_no", "duration_minutes"}
+               for payload in workflow for row in payload["groups"])
+    model_group = models[-1]["groups"][0]
+    assert set(model_group) == {"task_category", "model", "reasoning", "started", "pending", "completed",
+                                "passed", "failed", "first_pass", "corrected", "escalated", "escalation_targets"}
+    assert (model_group["task_category"], model_group["model"], model_group["reasoning"]) == (
+        "feature", "gpt-6.2-sol", "high")
+    assert (model_group["started"], model_group["completed"], model_group["passed"],
+            model_group["first_pass"]) == (1, 1, 1, 1)
+    assert models[-1]["source_id"] == workflow[-1]["source_id"]
+    assert models[0]["sequence"] == 1
+    assert all(private.encode() not in b" ".join(data for _, data, _ in sent)
+               for private in (run_id, project.name, str(project), "prompt", "description"))
+    local = json.loads(invoke("model-report"))
+    assert local["groups"][0]["task_category"] == "feature"
+    assert local["groups"][0]["model"] == "gpt-6.2-sol"
+    assert local["groups"][0]["reasoning"] == "high"
+
+
+def test_model_retry_is_independent_and_reuses_pending_model_bytes(cli, monkeypatch):
+    _, _, invoke = cli
+    monkeypatch.setenv(URL_ENV, UPLOAD_URL)
+    monkeypatch.setenv(KEY_ENV, UPLOAD_KEY)
+    sent = []
+
+    def observe(_, request, timeout):
+        sent.append((request.full_url, request.data))
+        if request.full_url == MODEL_UPLOAD_URL and sum(url == MODEL_UPLOAD_URL for url, _ in sent) == 1:
+            raise URLError("model stream unavailable")
+        return Accepted(b"")
+
+    monkeypatch.setattr(OpenerDirector, "open", observe)
+    run_id = start_attributed_run(invoke)
+    invoke("pass", run_id)
+    workflow = [payload for url, payload in sent if url == UPLOAD_URL]
+    model = [payload for url, payload in sent if url == MODEL_UPLOAD_URL]
+    assert len(workflow) == 1 and len(model) == 1
+    invoke("publish")
+    assert [payload for url, payload in sent if url == UPLOAD_URL] == workflow
+    assert [payload for url, payload in sent if url == MODEL_UPLOAD_URL] == [model[0], model[0]]

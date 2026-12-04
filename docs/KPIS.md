@@ -2,6 +2,8 @@
 
 The plugin records observed events from its direct and stack routes and from individual Wayfinder tickets. Each recorded run has one opaque local ID that follows it across roles and resumes. A Wayfinder umbrella coordinates the tickets. The reports describe workflows recorded by the plugin and can be used to compare reported results across plugin versions and routes.
 
+Model attribution records generic task category, selected model and reasoning effort, outcome, first-pass/one-shot status, correction need and escalation targets/counts. Individual task descriptions, prompts, identifiers and project paths are not recorded. Categories are `plan`, `architecture`, `bug`, `refactor`, `feature`, `test`, `docs`, `research`, `visual`, `operations`, and `other`. Reasoning efforts are `default`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Model identifiers are lowercase letters, digits, dots and hyphens, up to 64 characters. Attribution is optional for a run; when supplied, category, model and effort are required together. Detailed run attribution stays local; the required shared model report is aggregate-only schema v1, with counts grouped by category/model/reasoning and outcome, first-pass, correction and escalation-target counts. It contains no task-level data.
+
 | KPI | How it is measured |
 | --- | --- |
 | Verified completion | A run passes when its applicable completion checks produce the required evidence. The completion rate is verified runs within seven days divided by started runs whose outcomes are no longer pending. A run with no terminal outcome is pending until the deadline, then unknown. Failures, unknown outcomes and late verifications appear in the counts. |
@@ -28,6 +30,18 @@ The orchestrator records workflow events against the run ID. If a participant ch
 python "<plugin-root>/scripts/kpi.py" --project "<project-root>" feedback "<run-id>" yes
 ```
 
+For model attribution, include the category, model ID and effort when starting the run. Use `model-report` to inspect local model results; `--days 30` limits the report to runs started in the last 30 days (`--days` accepts 1–3650). The report includes started, pending, completed, passed, failed, first-pass, corrected and escalated counts, plus counts for each escalation target model/effort pair. Pending runs have no terminal outcome; completed runs have pass or fail outcomes. A first-pass result is a passing run with no substantive correction and no escalation. Corrections are substantive corrections recorded after evaluation; each escalation records a model/effort handoff target on an open attributed run. Opening an existing metrics store creates the attribution and escalation tables if absent; existing run/event history is retained, and historical runs without attribution remain ungrouped.
+
+```powershell
+python "<plugin-root>/scripts/kpi.py" --project "<project-root>" start stack --task-category feature --model gpt-6.2-sol --reasoning high
+python "<plugin-root>/scripts/kpi.py" --project "<project-root>" escalation "<run-id>" 1 gpt-6.2-astra high
+python "<plugin-root>/scripts/kpi.py" --project "<project-root>" model-report --days 30
+```
+
+### Monthly model routing review
+
+Review local `model-report --days 30` monthly. It groups by category, selected model and reasoning effort. Treat missing observations and unresolved/pending outcomes as unknown; do not count them as completed passes or failures. Compare category/model/effort groups only when each has at least 20 completed runs; label smaller samples insufficient and make no routing change from them. For adequate groups, review started/completed counts and passed, first-pass, corrected and escalated counts, including target model/effort counts. Consider a cheaper model only when this evidence supports the same acceptable outcomes; elapsed time or token counts alone do not prove monetary savings. Dispatch actual work using these operational directives: clear simple bugs, refactors, documentation and other low-risk work use `gpt-6-luna` at high reasoning; planning, architecture, complex or high-risk work use `gpt-6.2-sol` at high reasoning; visual or GUI work uses `gpt-6.1-terra` at high reasoning. Required factual research remains with fresh `gpt-6-luna` agents at low reasoning. The root applies the policy when creating the actual worker assignment and records the selected model/effort. A human decides any routing change; reporting never updates model selection automatically.
+
 ## Export and combine reports
 
 1. The top-level `metrics-export-enabled` setting defaults to `true`, including when `kiss-chris-stack.config.json` or the key is absent. Set the JSON boolean to `false` to disable export and automatic uploads for a project. Existing explicit `false` values are preserved. Invalid configuration blocks both.
@@ -49,7 +63,9 @@ The combined report is read-only. The collector takes the latest snapshot from e
 
 One installation covers the eligible projects in one OS user's local metrics directory. On first eligible use, the plugin shows an opt-out notice. The first terminal outcome on a new installation registers the source and sends its aggregate in the same HTTPS request. Later terminal outcomes or feedback can update it. It reports the five KPIs grouped by plugin version and workflow route. Project names, paths and individual runs stay local. Existing approved installations and explicitly enrolled projects keep their current delivery credentials and sources.
 
-The sender checks each included project's export permission again before uploading. Historical totals can change when an eligible project leaves the pool. Owner reports combine approved and public sources and expose a `public_sources` count on days with public samples. A public source uses a self-issued credential, so a client can imitate the released software. Interpret the totals with that provenance, participation and any changes to export permission in mind. [Automatic delivery and Entra-authorized UTC-day reports](KPI-INTAKE.md).
+The sender checks each included project's export permission again before uploading. Historical totals can change when an eligible project leaves the pool. Owner reports combine approved and public sources and expose a `public_sources` count on days with public samples. A public source uses a self-issued credential, so a client can imitate the released software. Interpret the totals with that provenance, participation and any changes to export permission in mind.
+
+Workflow export and intake remain schema v1, grouped by plugin version and workflow; their fields, endpoints and sharing behavior are unchanged. Privacy-safe model aggregates use a separate schema v1 and separate `/api/v1/model-snapshots` and `/api/v1/public/model-snapshots` routes. They contain counts only, grouped by category/model/reasoning and outcome/first-pass/correction/escalation targets; individual task text, identifiers and paths stay local. Current sender behavior and the source revision implementing it must be confirmed by evaluation before claiming Azure payload delivery. Current implementation revision is unknown until final source inspection. The historical 2026-12-01 receiver deployment accepted no valid model payload; its evidence is retained in [KPI intake](KPI-INTAKE.md).
 
 ## Storage and recovery
 

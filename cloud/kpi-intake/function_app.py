@@ -108,12 +108,14 @@ def transport_error(req, max_body):
     return None
 
 
-def snapshot_response(req, load_intake, key_header):
+def snapshot_response(req, load_intake, key_header, *, model=False):
     error = transport_error(req, MAX_BODY)
     if error is not None:
         return response(error)
     try:
-        return response(*load_intake().submit(req.headers.get(key_header), req.get_body()))
+        receiver = load_intake()
+        submit = receiver.submit_model if model else receiver.submit
+        return response(*submit(req.headers.get(key_header), req.get_body()))
     except (AzureError, OSError, RecursionError, ValueError):
         return response(503)
 
@@ -122,6 +124,12 @@ def snapshot_response(req, load_intake, key_header):
 @app.route(route="v1/snapshots", methods=["POST"], auth_level=func.AuthLevel.FUNCTION)
 def submit_snapshot(req: func.HttpRequest) -> func.HttpResponse:
     return snapshot_response(req, intake, "X-Functions-Key")
+
+
+@app.function_name(name="submit_model_snapshot")
+@app.route(route="v1/model-snapshots", methods=["POST"], auth_level=func.AuthLevel.FUNCTION)
+def submit_model_snapshot(req: func.HttpRequest) -> func.HttpResponse:
+    return snapshot_response(req, intake, "X-Functions-Key", model=True)
 
 
 def approved_key(source, proof):
@@ -184,6 +192,16 @@ def claim_enrollment(req: func.HttpRequest) -> func.HttpResponse:
 @app.function_name(name="submit_public_snapshot")
 @app.route(route="v1/public/snapshots", methods=["POST"], auth_level=func.AuthLevel.ANONYMOUS)
 def submit_public_snapshot(req: func.HttpRequest) -> func.HttpResponse:
+    return public_snapshot_response(req)
+
+
+@app.function_name(name="submit_public_model_snapshot")
+@app.route(route="v1/public/model-snapshots", methods=["POST"], auth_level=func.AuthLevel.ANONYMOUS)
+def submit_public_model_snapshot(req: func.HttpRequest) -> func.HttpResponse:
+    return public_snapshot_response(req, model=True)
+
+
+def public_snapshot_response(req, *, model=False):
     if os.environ.get("KPI_PUBLIC_INGEST_ENABLED") != "true":
         return response(503)
-    return snapshot_response(req, public_intake, "X-KPI-Installation-Key")
+    return snapshot_response(req, public_intake, "X-KPI-Installation-Key", model=model)

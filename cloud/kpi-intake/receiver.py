@@ -26,6 +26,8 @@ CAS_ATTEMPTS = 4
 ROOT = next(path for path in Path(__file__).resolve().parents if (path / "scripts/kpi.py").is_file())
 KPI = runpy.run_path(str(ROOT / "scripts/kpi.py"))
 UNIQUE_KEYS = KPI["CONFIG"]["unique_object"]
+VALIDATE_WORKFLOW = KPI["validate_snapshot"]
+VALIDATE_MODEL = KPI["validate_model_snapshot"]
 
 
 def load_json(raw):
@@ -54,7 +56,7 @@ def enrollment(registry):
     return entries
 
 
-def stored(raw, source):
+def stored(raw, source, validate):
     try:
         if len(raw) > MAX_STORED:
             raise ValueError("Stored snapshot exceeds the size limit")
@@ -65,7 +67,7 @@ def stored(raw, source):
         if when.utcoffset() != timezone.utc.utcoffset(when):
             raise ValueError("Invalid stored receipt time")
         snapshot = entry["snapshot"]
-        KPI["validate_snapshot"](snapshot)
+        validate(snapshot)
         if snapshot["source_id"] != source:
             raise ValueError("Stored snapshot belongs to a different source")
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
@@ -84,13 +86,13 @@ def compare_latest(previous, snapshot, elapsed):
     return None
 
 
-def load_snapshot(raw):
+def load_snapshot(raw, validate):
     snapshot = load_json(raw)
-    KPI["validate_snapshot"](snapshot)
+    validate(snapshot)
     return snapshot
 
 
-def archive_snapshot(store, prefix, then, previous, raw):
+def archive_snapshot(store, prefix, then, previous, raw, validate):
     day = then.date()
     path = f"{prefix}/day-{day.toordinal() % HISTORY_DAYS:03d}.json"
     order = (day, previous["sequence"])
@@ -99,7 +101,7 @@ def archive_snapshot(store, prefix, then, previous, raw):
         etag = None
         if found is not None:
             archive, etag = found
-            earlier_at, earlier = stored(archive, previous["source_id"])
+            earlier_at, earlier = stored(archive, previous["source_id"], validate)
             archived_order = (earlier_at.date(), earlier["sequence"])
             if archived_order == order and earlier != previous:
                 raise OSError("Conflicting archived KPI sequence")
@@ -110,7 +112,7 @@ def archive_snapshot(store, prefix, then, previous, raw):
     raise OSError("KPI history publication contention")
 
 
-def publish_snapshot(store, clock, prefix, snapshot):
+def publish_snapshot(store, clock, prefix, snapshot, validate):
     source = snapshot["source_id"]
     latest = f"{prefix}/latest.json"
     for _ in range(CAS_ATTEMPTS):
@@ -119,13 +121,13 @@ def publish_snapshot(store, clock, prefix, snapshot):
         etag = None
         if current is not None:
             raw, etag = current
-            then, previous = stored(raw, source)
+            then, previous = stored(raw, source, validate)
             response = compare_latest(previous, snapshot, (now - then).total_seconds())
             if response is not None:
                 return response
             age = (now.date() - then.date()).days
             if 0 < age < HISTORY_DAYS:
-                archive_snapshot(store, prefix, then, previous, raw)
+                archive_snapshot(store, prefix, then, previous, raw, validate)
         entry = {"received_at": now.isoformat(), "snapshot": snapshot}
         data = json.dumps(entry, separators=(",", ":"), sort_keys=True).encode("utf-8")
         if store.put(latest, data, etag):
@@ -140,20 +142,26 @@ class Receiver:
         self.clock = clock
 
     def submit(self, token, raw_bytes):
+        return self._submit(token, raw_bytes, "kpi-v1", VALIDATE_WORKFLOW)
+
+    def submit_model(self, token, raw_bytes):
+        return self._submit(token, raw_bytes, "kpi-model-v1", VALIDATE_MODEL)
+
+    def _submit(self, token, raw_bytes, prefix, validate):
         accepted = self._match(token)
         if accepted is None:
             return 401, None
         if len(raw_bytes) > MAX_BODY:
             return 413, None
         try:
-            snapshot = load_snapshot(raw_bytes)
+            snapshot = load_snapshot(raw_bytes, validate)
         except (ValueError, RecursionError):
             return 400, None
         source, slot = accepted
         if snapshot["source_id"] != source:
             return 403, None
         try:
-            return publish_snapshot(self.store, self.clock, f"kpi-v1/{slot:02d}", snapshot)
+            return publish_snapshot(self.store, self.clock, f"{prefix}/{slot:02d}", snapshot, validate)
         except OSError:
             return 503, None
 
@@ -218,12 +226,18 @@ class PublicReceiver:
         self.clock = clock
 
     def submit(self, token, raw_bytes):
+        return self._submit(token, raw_bytes, "kpi-public-v1", VALIDATE_WORKFLOW)
+
+    def submit_model(self, token, raw_bytes):
+        return self._submit(token, raw_bytes, "kpi-public-model-v1", VALIDATE_MODEL)
+
+    def _submit(self, token, raw_bytes, prefix, validate):
         if not isinstance(token, str) or not PUBLIC_KEY.fullmatch(token):
             return 401, None
         if len(raw_bytes) > MAX_BODY:
             return 413, None
         try:
-            snapshot = load_snapshot(raw_bytes)
+            snapshot = load_snapshot(raw_bytes, validate)
         except (ValueError, RecursionError):
             return 400, None
         digest = sha256(b"kiss-kpi-v1\0" + token.encode("ascii")).digest()
@@ -234,6 +248,6 @@ class PublicReceiver:
             slot, retry_after = reserve_public_slot(self.store, self.clock, source)
             if slot is None:
                 return 429, retry_after
-            return publish_snapshot(self.store, self.clock, f"kpi-public-v1/{slot:03d}", snapshot)
+            return publish_snapshot(self.store, self.clock, f"{prefix}/{slot:03d}", snapshot, validate)
         except (OSError, TypeError, ValueError, RecursionError):
             return 503, None

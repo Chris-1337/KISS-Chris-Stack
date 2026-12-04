@@ -51,6 +51,18 @@ def body(sequence=1, *, source=SOURCE, workflow="direct"):
     return json.dumps(snapshot).encode()
 
 
+def model_body(sequence=1, *, source=SOURCE, category="feature", model="gpt-6.2-sol", reasoning="high"):
+    snapshot = {
+        "schema_version": 1, "source_id": source, "sequence": sequence,
+        "groups": [{
+            "task_category": category, "model": model, "reasoning": reasoning,
+            "started": 1, "pending": 0, "completed": 1, "passed": 1, "failed": 0,
+            "first_pass": 1, "corrected": 0, "escalated": 0, "escalation_targets": [],
+        }],
+    }
+    return json.dumps(snapshot).encode()
+
+
 class ConditionalStore:
     def __init__(self):
         self.blobs = {}
@@ -115,6 +127,30 @@ def test_invalid_or_unenrolled_posts_never_touch_blob_storage(intake, token, pay
     assert receiver.submit(token, payload) == (expected, None)
     assert store.reads == store.writes == 0
     assert not store.blobs
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    (model_body().replace(b'"schema_version": 1', b'"schema_version": 1, "unexpected": true'), 400),
+    (model_body(category="private-task-label"), 400),
+    (model_body(reasoning="infinite"), 400),
+    (model_body(model="UpperCase"), 400),
+    (model_body().replace(b'"started": 1', b'"started": -1'), 400),
+])
+def test_invalid_model_snapshots_never_touch_storage(intake, payload, expected):
+    receiver, store, _ = intake
+    assert receiver.submit_model(FIXTURE_KEY, payload) == (expected, None)
+    assert store.reads == store.writes == 0
+    assert not store.blobs
+
+
+def test_model_snapshots_authenticate_source_and_write_independent_prefix(intake):
+    receiver, store, _ = intake
+    assert receiver.submit_model(FIXTURE_KEY, model_body()) == (202, None)
+    assert set(store.blobs) == {"kpi-model-v1/31/latest.json"}
+    assert saved(store, "kpi-model-v1/31/latest.json")["snapshot"] == json.loads(model_body())
+    writes = store.writes
+    assert receiver.submit_model(FIXTURE_KEY, model_body(source=OTHER_SOURCE)) == (403, None)
+    assert store.writes == writes
 
 
 @pytest.mark.parametrize("registry", [
@@ -244,11 +280,20 @@ def test_public_first_upload_registers_and_saves_then_reuses_the_slot(public_int
     assert receiver.submit(public_key(), public_body(sequence=2)) == (202, None)
     assert receiver.submit(public_key(), original) == (409, None)
     assert store.blobs[PUBLIC_ADMISSIONS] == admission
-
     now[0] += timedelta(days=1)
     assert receiver.submit(public_key(), public_body(sequence=3)) == (202, None)
     day_slot = UTC_START.date().toordinal() % 180
     assert saved(store, f"kpi-public-v1/000/day-{day_slot:03d}.json")["snapshot"] == json.loads(public_body(sequence=2))
+
+
+def test_public_model_snapshot_uses_independent_prefix_and_same_key_identity(public_intake):
+    receiver, store, _ = public_intake
+    payload = model_body(source=str(UUID(bytes=hashlib.sha256(
+        b"kiss-kpi-v1\0" + public_key().encode("ascii")).digest()[:16], version=4)))
+    assert receiver.submit_model(public_key(), payload) == (202, None)
+    assert "kpi-public-model-v1/000/latest.json" in store.blobs
+    assert "kpi-public-v1/000/latest.json" not in store.blobs
+    assert saved(store, "kpi-public-model-v1/000/latest.json")["snapshot"] == json.loads(payload)
 
 
 @pytest.mark.parametrize(("key", "payload", "expected"), [
