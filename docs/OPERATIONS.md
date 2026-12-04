@@ -17,6 +17,8 @@ Record only the applicable facts with source/evidence pointers:
 
 No background monitor, incident service or automatic support promise is installed. Existing [feedback](LEARNING.md) records actionable lessons; it grants no additional permission.
 
+See [workflow KPI reporting](KPIS.md) for local storage, export permission and consolidating shared reports. The reporting machine needs Python, the bundled CLI and the received aggregate files.
+
 ## Read-only diagnosis
 
 Run from the reviewed repository root. Confirm the selected host/profile and Docker engine endpoint first; a local command can otherwise target a remote service. These commands inspect state without repairing setup, rotating tokens, starting/stopping services or publishing anything:

@@ -1,6 +1,6 @@
 FROM node:24-trixie-slim
 
-ARG CODEX_VERSION=0.166.0
+ARG CODEX_VERSION=0.172.0
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       openssh-server git python3 python3-venv python-is-python3 \
@@ -40,6 +40,7 @@ USER root
 
 COPY containers/remote/sshd_config /etc/ssh/sshd_config
 COPY containers/remote/entrypoint.sh /usr/local/bin/kiss-entrypoint
+COPY containers/remote/runtime.py /usr/local/lib/kiss-remote-runtime.py
 RUN chmod 755 /usr/local/bin/kiss-entrypoint
 WORKDIR /work
 EXPOSE 2222

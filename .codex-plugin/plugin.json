@@ -1,6 +1,6 @@
 {
   "name": "kiss-chris-stack",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Context-first goals, separated TDD agents, bundled skills and verified local setup.",
   "author": {
     "name": "Chris Sass"

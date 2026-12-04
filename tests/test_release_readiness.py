@@ -76,7 +76,9 @@ def test_valid_current_candidate_is_source_bound_and_read_only(candidate):
     files = {p.relative_to(candidate): p.read_bytes() for p in candidate.rglob("*") if p.is_file()}
     result, receipt = run_check(candidate)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert receipt["candidate"] == {"name": "kiss-chris-stack", "version": "0.2.0"}
+    assert receipt["candidate"] == {"name": "kiss-chris-stack", "version": "0.3.0"}
+    manifest = json.loads((candidate / "assets/bundle-manifest.json").read_text(encoding="utf-8"))
+    assert "scripts/kpi_history.py" in manifest["sha256"]
     assert re.fullmatch(r"[0-9a-f]{40,64}", receipt["source"]["revision"])
     assert re.fullmatch(r"[0-9a-f]{64}", receipt["source"]["fingerprint"])
     repeated, again = run_check(candidate, "--expect-source", receipt["source"]["fingerprint"])
@@ -100,7 +102,8 @@ def test_marketplace_entry_identity_and_optional_version_are_checked(candidate):
     relative = ".agents/plugins/marketplace.json"
     update_json(candidate, relative, lambda data: data["plugins"][0].update(version="99.0.0"))
     require_failure(candidate)
-    update_json(candidate, relative, lambda data: data["plugins"][0].update(version="0.2.0", name="other-plugin"))
+    candidate_version = json.loads((candidate / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+    update_json(candidate, relative, lambda data: data["plugins"][0].update(version=candidate_version, name="other-plugin"))
     require_failure(candidate)
 
 
@@ -135,7 +138,7 @@ def test_malformed_manifest_fails_visibly_without_echoing_contents(candidate):
     require_failure(candidate)
 
 
-@pytest.mark.parametrize("relative", ["hooks/hooks.json", "LICENSE", "licenses/grilling-LICENSE", "docs/THIRD-PARTY.md",
+@pytest.mark.parametrize("relative", ["hooks/hooks.json", "scripts/kpi_history.py", "LICENSE", "licenses/grilling-LICENSE", "docs/THIRD-PARTY.md",
                                       "docs/DELIVERY.md", "docs/GITHUB-PUBLICATION.md", "assets/versions.json"])
 def test_missing_referenced_or_provenance_resource_fails(candidate, relative):
     (candidate / relative).unlink()

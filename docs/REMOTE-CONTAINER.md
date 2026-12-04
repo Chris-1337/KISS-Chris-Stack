@@ -54,6 +54,24 @@ python containers/remote/prepare.py
 
 The generated SSH fragment and pinned key entry use the selected port.
 
+## Exact CLI and managed-daemon pin
+
+The image and Compose build select Codex `0.172.0`. The npm CLI and the managed app-server daemon are separate installations: pinning the npm package alone does not pin a daemon retained in the home volume. At each container start, the entrypoint runs `containers/remote/runtime.py reconcile` as `node` before opening SSH. It disables the supported daemon updater setting `updater.autoUpdateEnabled`, preserves other settings, and uses `codex app-server daemon update --from-cli --yes` to copy and explicitly select the installed CLI package. This reconciles an existing home volume as well as a newly seeded one. It does not replace login, hook trust, project data or SSH identity.
+
+Reconciliation requires both native executables to report `codex-cli 0.172.0` and have equal SHA-256 bytes, with no automatic release channel selected. Malformed or linked settings, a failed update, or a mismatched executable fail startup before SSH. Do not fix these errors by deleting the home volume. Inspect the container logs and the retained settings with the operator; logs or reports must exclude credentials.
+
+After startup, verify the same contract without changing it:
+
+```sh
+docker compose -f containers/remote/compose.yaml exec --user node agent python3 /usr/local/lib/kiss-remote-runtime.py check
+```
+
+The JSON result identifies the exact pin, resolved CLI/daemon paths, hashes and updater state. The Compose health check validates SSH configuration; it does not substitute for this runtime identity check or a real CodeGraph/goal observation.
+
+Upgrades are explicit operator work. Update the Dockerfile default, Compose image/build version and `runtime.py` pin together, retain the previous image identity, rebuild, and rerun identity and affected native proof before using the candidate. Do not run an unqualified daemon update to follow latest stable. Startup reconciliation may restart the managed daemon, so stop active jobs before recreating the container. Plugin updates remain a separate local-marketplace operation. Review changed plugin contents through the normal hook UI even when hook definitions are unchanged.
+
+For a local reversal, retain the previous image and use it with the same named volumes only after checking runtime/data compatibility and stopping owned jobs. Its reconciliation must select that image's matching daemon; verify hashes, login status, project bytes and normal hook/MCP behavior afterward. A retained image is not a backup of the home/work volumes or proof that session data supports downgrading. Preserve those volumes and any required operator-owned backup; do not copy authentication into an image or checkout. No production restore or cross-version session guarantee follows from this local procedure.
+
 ## Sign in inside the container
 
 Before starting a remote chat, sign in with device authentication. This profile does not forward the remote OAuth callback on port 1455: a browser redirect to `127.0.0.1:1455` on the host cannot reach the container's callback listener. Device authentication is the supported path for this headless environment:
@@ -88,13 +106,23 @@ After signing in and approving the plugin hooks, run `/setup` for `/work`. If se
 
 In the remote chat, ask the agent to report `whoami` and `pwd`, create/read/delete a temporary file under `/work`, and call the actual CodeGraph MCP status tool for `/work`. Expect user `node`, project `/work`, successful file operations and a successful MCP tool call. CLI registration alone does not complete this check. Stop and prepare the environment again to check that your project and sign-in persist.
 
+## Review the frozen plugin contents
+
+In Codex `0.172.0`, trusted hook declarations do not establish approval of changed plugin contents. Native execution recomputes a bundle-content hash and compares it with the approved content identity; a definition can still appear trusted while execution reports `plugin contents changed; hook approval required`. See the tagged [execution trust implementation](https://raw.githubusercontent.com/openai/codex/rust-v0.172.0/codex-rs/hooks/src/engine/plugin_trust.rs). Python bytecode/cache exclusions are explicit in the tagged [bundle fingerprint implementation](https://raw.githubusercontent.com/openai/codex/rust-v0.172.0/codex-rs/hooks/src/engine/plugin_fingerprint.rs); clearing caches does not approve changed source.
+
+Stage and freeze the exact final candidate, verify staged/installed bytes and record its bundle-content identity, then review and approve that content through Codex's normal `/hooks` UI in the remote profile. Preserve login and existing approvals. Do not delete/reseed trust metadata, edit trusted hashes, exclude changed source or use bypass flags. Reinstalling the same approved bytes can reuse approval; changing bundle contents requires another normal review. Any later source/documentation edit included in the bundle invalidates that frozen-candidate boundary and requires restaging and renewed content review before unattended launch. Declaration approval and preserved login alone do not supply this consent.
+
+## Repeat a prepared-worker job
+
+After sign-in, content approval of the current frozen plugin and genuine project setup, use the [native headless proof protocol](HOST-TESTS.md#prepared-remote-worker-native-goal-completion) to run an isolated parser task until the remote root completes its own native goal; repeat in a new fixture when checking repeatability. The runner checks both CLI and daemon identities, scopes automatic responses to the fixture's read-only CodeGraph confirmation and stops on unknown approval requests. This prepared-worker protocol does not automate first login, hook enrollment or setup consent. The receipts for the runs actually executed, independent assertions and current owning-repository gates determine the observed result; a completed model message alone does not.
+
 ## Permissions and persistence
 
 Docker is the execution boundary. The container config explicitly uses `sandbox_mode = "danger-full-access"` and `approval_policy = "on-request"`: Codex can access everything available to the non-root `node` user inside this environment, including its own login files. Hook trust is still required. Restricted Codex modes need a working nested Linux sandbox; the unprivileged Compose profile does not grant the namespace permissions that bubblewrap requires. See [Codex in containers](https://learn.chatgpt.com/docs/agent-approvals-security).
 
 The container has no privileged mode, host home mount, Docker socket or forwarded SSH agent. Keep those boundaries when adapting the configuration. This profile permits outbound network access; it is not a network allowlist. Additional host mounts explicitly expose their contents and any granted write access to the agent.
 
-The image installs the plugin from this checkout through its local marketplace. New home volumes are seeded with that installation and container-only settings. Existing home volumes are deliberately preserved: rebuilding the image alone does not guarantee that an existing cached plugin installation is refreshed. Use normal local-marketplace plugin management and recheck hook discovery/trust when updating; do not delete a home volume just to refresh the plugin.
+The image installs the plugin from this checkout through its local marketplace. New home volumes are seeded with that installation and container-only settings. Existing home volumes are deliberately preserved: rebuilding the image alone does not guarantee that an existing cached plugin installation is refreshed. Use normal local-marketplace plugin management, recheck hook discovery and review the exact frozen package contents through the normal hook UI when updating; do not delete a home volume just to refresh the plugin.
 
 `/setup` installs/checks the pinned RTK and CodeGraph tools inside this environment. CLI registration alone does not prove session MCP visibility; the actual remote chat must successfully call CodeGraph. The base profile does not provide a Docker engine/socket inside the container, so optional container-based SonarQube provisioning is unavailable there without a separately designed setup.
 

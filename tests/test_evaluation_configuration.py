@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).parents[1]
 HELPER = ROOT / "scripts/evaluation-config.py"
 SKILL = ROOT / "skills/evaluate/SKILL.md"
-DEFAULTS = {"grill-me": True, "grill-with-docs": True, "wayfinder": True, "wayfinder-tracker": {"provider": "local", "directory": ".scratch"}, "plan-mode": False, "evaluation": {"live": {"enabled": True}, "sonarqube": {"enabled": True}}}
+DEFAULTS = {"grill-me": True, "grill-with-docs": True, "wayfinder": True, "wayfinder-tracker": {"provider": "local", "directory": ".scratch"}, "plan-mode": False, "metrics-export-enabled": True, "evaluation": {"live": {"enabled": True}, "sonarqube": {"enabled": True}}}
 
 
 @pytest.fixture
@@ -32,10 +32,16 @@ def test_resolver_preserves_input_and_fills_independent_defaults(config_module):
         "wayfinder": True,
         "wayfinder-tracker": {"provider": "local", "directory": ".scratch"},
         "plan-mode": False,
+        "metrics-export-enabled": True,
         "evaluation": {"live": {"enabled": True}, "sonarqube": {"enabled": False}},
     }
     assert settings == {"evaluation": {"sonarqube": {"enabled": False}}}
     assert config_module.DEFAULTS == DEFAULTS
+
+
+def test_repository_configuration_enables_kpi_export():
+    configuration = json.loads((ROOT / "kiss-chris-stack.config.json").read_text(encoding="utf-8"))
+    assert configuration["metrics-export-enabled"] is True
 
 
 @pytest.mark.parametrize("settings", [
@@ -142,6 +148,7 @@ def test_plan_mode_rejects_non_boolean_values(tmp_path, plan_mode):
     {"evaluation": {"live": {}, "sonarqube": {}}},
     {"grill-me": False, "plan-mode": True, "evaluation": {"live": {"enabled": False}}},
     {"grill-with-docs": False, "wayfinder": False, "plan-mode": True},
+    {"metrics-export-enabled": False},
 ])
 def test_update_persists_only_missing_default_fields(tmp_path, settings):
     path = tmp_path / "kiss-chris-stack.config.json"
@@ -153,6 +160,7 @@ def test_update_persists_only_missing_default_fields(tmp_path, settings):
         "wayfinder": settings.get("wayfinder", True),
         "wayfinder-tracker": settings.get("wayfinder-tracker", DEFAULTS["wayfinder-tracker"]),
         "plan-mode": settings.get("plan-mode", False),
+        "metrics-export-enabled": settings.get("metrics-export-enabled", True),
         "evaluation": {
             key: {"enabled": settings.get("evaluation", {}).get(key, {}).get("enabled", True)}
             for key in ("live", "sonarqube")
@@ -472,10 +480,10 @@ def test_routing_switches_are_independent_of_legacy_grilling_plan_and_evaluation
         assert path.stat().st_mtime_ns == previous_mtime
 
 
-@pytest.mark.parametrize("switch", ["grill-with-docs", "wayfinder"])
+@pytest.mark.parametrize("switch", ["grill-with-docs", "wayfinder", "metrics-export-enabled"])
 @pytest.mark.parametrize("value", [0, 1, "true", "false", None, {}, []])
 @pytest.mark.parametrize("arguments", [(), ("--update",)])
-def test_routing_switches_reject_non_booleans_without_rewriting(tmp_path, switch, value, arguments):
+def test_project_switches_reject_non_booleans_without_rewriting(tmp_path, switch, value, arguments):
     path = tmp_path / "kiss-chris-stack.config.json"
     original = json.dumps({switch: value}).encode()
     path.write_bytes(original)

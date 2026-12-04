@@ -2,12 +2,12 @@ name: kiss-chris-remote
 
 services:
   agent:
-    image: kiss-chris-stack:codex-0.166.0
+    image: kiss-chris-stack:codex-0.172.0
     build:
       context: ../..
       dockerfile: containers/remote/Dockerfile
       args:
-        CODEX_VERSION: 0.166.0
+        CODEX_VERSION: 0.172.0
     hostname: kiss-chris-remote
     init: true
     restart: unless-stopped
