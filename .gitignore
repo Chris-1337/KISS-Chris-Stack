@@ -22,3 +22,4 @@ credentials.json
 credentials.*.json
 *.credentials.json
 /containers/remote/.runtime/
+/.scratch/
